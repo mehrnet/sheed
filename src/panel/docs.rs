@@ -139,96 +139,534 @@ pub fn documented_endpoints() -> Vec<(&'static str, &'static str, &'static str, 
         .collect()
 }
 
+const GUIDE_LINKS: &[(&str, &str)] = &[
+    ("overview", "Overview"),
+    ("base-paths", "Base paths"),
+    ("auth", "Authentication"),
+    ("scopes", "Accounts and scopes"),
+    ("compatibility", "Compatibility facades"),
+    ("page-templates", "Subscription templates"),
+    ("endpoints", "HTTP endpoints"),
+    ("actions", "Action catalog"),
+    ("errors", "Errors and replay"),
+];
+
+const WRENCH_LOGO_SVG: &str = r##"<svg class="brand-svg" viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="docs-tile" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#0f172a"/><stop offset="1" stop-color="#12142e"/></linearGradient><linearGradient id="docs-wrench" x1="10" y1="54" x2="54" y2="10" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#4f46e5"/><stop offset="0.55" stop-color="#8b5cf6"/><stop offset="1" stop-color="#e879f9"/></linearGradient></defs><rect x="2" y="2" width="60" height="60" rx="16" fill="url(#docs-tile)"/><g transform="translate(11 11) scale(1.75)"><path fill="url(#docs-wrench)" d="M22.7 19l-9.1-9.1c.9-2.3.4-5-1.5-6.9-2-2-5-2.4-7.4-1.3L9 6 6 9 1.6 4.7C.4 7.1.9 10.1 2.9 12.1c1.9 1.9 4.6 2.4 6.9 1.5l9.1 9.1c.4.4 1 .4 1.4 0l2.3-2.3c.4-.4.4-1 0-1.4z"/></g></svg>"##;
+
+const DOCS_CSS: &str = r##"
+:root {
+  color-scheme: light dark;
+  --bg: #f5f4fb;
+  --bg-glow: rgba(79, 70, 229, 0.13);
+  --bg-glow-2: rgba(232, 121, 249, 0.09);
+  --panel: #ffffff;
+  --panel-2: #f0eff8;
+  --panel-3: #e9e8f4;
+  --text: #161624;
+  --muted: #61637a;
+  --faint: #8688a0;
+  --line: #e0dfee;
+  --line-strong: #cfcde2;
+  --accent: #4f46e5;
+  --accent-2: #8b5cf6;
+  --accent-3: #e879f9;
+  --accent-soft: rgba(79, 70, 229, 0.09);
+  --accent-ink: #ffffff;
+  --code-bg: #11131f;
+  --code-text: #ecebf7;
+  --code-line: rgba(255, 255, 255, 0.09);
+  --ok: #0f8a5f;
+  --ok-soft: rgba(15, 138, 95, 0.1);
+  --warn: #9a6700;
+  --warn-soft: rgba(154, 103, 0, 0.1);
+  --danger: #c0354a;
+  --danger-soft: rgba(192, 53, 74, 0.1);
+  --shadow: 0 1.25rem 3.5rem rgba(23, 22, 42, 0.1);
+  --sidebar: color-mix(in srgb, var(--panel) 88%, transparent);
+  --font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #080b12;
+    --bg-glow: rgba(79, 70, 229, 0.2);
+    --bg-glow-2: rgba(232, 121, 249, 0.1);
+    --panel: #10141e;
+    --panel-2: #171c29;
+    --panel-3: #1d2434;
+    --text: #f2f0fa;
+    --muted: #9ea2b8;
+    --faint: #7e839a;
+    --line: #232a3b;
+    --line-strong: #30394f;
+    --accent: #8b9cf9;
+    --accent-2: #b794f8;
+    --accent-3: #f0abfc;
+    --accent-soft: rgba(139, 156, 249, 0.13);
+    --accent-ink: #0b0d15;
+    --code-bg: #0a0d16;
+    --code-text: #e8e7f5;
+    --code-line: rgba(255, 255, 255, 0.07);
+    --ok: #4ade80;
+    --ok-soft: rgba(74, 222, 128, 0.12);
+    --warn: #facc15;
+    --warn-soft: rgba(250, 204, 21, 0.12);
+    --danger: #fb7185;
+    --danger-soft: rgba(251, 113, 133, 0.12);
+    --shadow: 0 1.5rem 4rem rgba(0, 0, 0, 0.45);
+    --sidebar: rgba(16, 20, 30, 0.88);
+  }
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  color: var(--text);
+  font: 0.9375rem/1.6 var(--font);
+  background:
+    radial-gradient(72rem 40rem at 8% -12%, var(--bg-glow), transparent 60%),
+    radial-gradient(58rem 34rem at 98% 0%, var(--bg-glow-2), transparent 55%),
+    var(--bg);
+  -webkit-font-smoothing: antialiased;
+}
+a { color: var(--accent); text-decoration-thickness: 0.08em; text-underline-offset: 0.18em; }
+a:hover { color: var(--accent-3); }
+button { font: inherit; }
+code, pre { font-family: var(--mono); }
+code {
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 0.35rem;
+  padding: 0.08rem 0.32rem;
+  font-size: 0.84em;
+  overflow-wrap: anywhere;
+}
+pre {
+  margin: 0;
+  background: var(--code-bg);
+  color: var(--code-text);
+  border: 1px solid var(--code-line);
+  border-radius: 0.85rem;
+  padding: 0.9rem 1rem;
+  overflow: auto;
+  font-size: 0.79rem;
+  line-height: 1.55;
+}
+pre code { background: transparent; border: 0; padding: 0; color: inherit; font-size: inherit; }
+h1, h2, h3, h4 { line-height: 1.16; letter-spacing: -0.025em; }
+h1 { margin: 0.45rem 0 0.75rem; font-size: clamp(2.25rem, 5vw, 3.7rem); letter-spacing: -0.055em; }
+h2 { margin: 2.6rem 0 0.95rem; font-size: clamp(1.35rem, 2.4vw, 1.8rem); }
+h3 { margin: 1.5rem 0 0.6rem; font-size: 1.08rem; }
+p { margin: 0.65rem 0; }
+ul { margin: 0.65rem 0; padding-left: 1.25rem; }
+li { margin: 0.35rem 0; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; }
+.skip-link {
+  position: fixed; left: 0.75rem; top: -4rem; z-index: 100;
+  background: var(--panel); border: 1px solid var(--line-strong); border-radius: 0.6rem;
+  padding: 0.55rem 0.75rem; box-shadow: var(--shadow);
+}
+.skip-link:focus { top: 0.75rem; }
+.app-shell {
+  display: grid;
+  grid-template-columns: 17.5rem minmax(0, 1fr) 15.5rem;
+  min-height: 100vh;
+}
+.sidebar {
+  position: sticky; top: 0; height: 100vh; overflow: auto;
+  background: var(--sidebar);
+  backdrop-filter: blur(1.1rem);
+  z-index: 30;
+}
+.left-sidebar { border-right: 1px solid var(--line); padding: 1.1rem 0.9rem 1.5rem; }
+.right-sidebar { border-left: 1px solid var(--line); padding: 1.35rem 1rem 2rem; }
+.sidebar-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-bottom: 1.2rem; }
+.brand {
+  display: inline-flex; align-items: center; gap: 0.7rem;
+  color: var(--text); text-decoration: none; border-radius: 0.85rem; padding: 0.3rem;
+}
+.brand:hover { color: var(--text); background: var(--accent-soft); }
+.brand-svg { width: 2.35rem; height: 2.35rem; display: block; flex: none; filter: drop-shadow(0 0.35rem 0.7rem rgba(79, 70, 229, 0.25)); }
+.brand-copy { display: flex; flex-direction: column; line-height: 1.15; }
+.brand-copy strong { font-size: 1rem; letter-spacing: 0.04em; }
+.brand-copy small { color: var(--muted); font-size: 0.7rem; letter-spacing: 0.08em; text-transform: uppercase; }
+.sidebar-close, .menu-button {
+  display: none; align-items: center; justify-content: center;
+  width: 2.25rem; height: 2.25rem; border-radius: 0.65rem;
+  border: 1px solid var(--line); background: var(--panel); color: var(--text);
+}
+.side-label {
+  margin: 1rem 0.55rem 0.4rem;
+  color: var(--faint); font-size: 0.67rem; font-weight: 700;
+  letter-spacing: 0.13em; text-transform: uppercase;
+}
+.side-link {
+  display: flex; align-items: center; justify-content: space-between; gap: 0.6rem;
+  padding: 0.42rem 0.6rem; margin: 0.12rem 0;
+  border-radius: 0.55rem; color: var(--muted); text-decoration: none;
+  font-size: 0.82rem; line-height: 1.35;
+}
+.side-link:hover { color: var(--text); background: var(--accent-soft); }
+.side-link.is-active { color: var(--accent); background: var(--accent-soft); font-weight: 650; }
+.side-link .count { color: var(--faint); font-size: 0.68rem; font-variant-numeric: tabular-nums; }
+.sidebar-foot { display: grid; gap: 0.35rem; margin-top: 1.5rem; padding: 0.9rem 0.55rem 0; border-top: 1px solid var(--line); }
+.sidebar-foot a { color: var(--muted); font-size: 0.78rem; text-decoration: none; }
+.sidebar-foot a:hover { color: var(--accent); }
+.quick-facts { margin-top: 1.25rem; padding: 0.85rem; border: 1px solid var(--line); border-radius: 0.85rem; background: var(--panel); }
+.quick-facts dl { margin: 0; display: grid; gap: 0.45rem; font-size: 0.75rem; }
+.quick-facts dt { color: var(--faint); text-transform: uppercase; letter-spacing: 0.08em; font-size: 0.61rem; font-weight: 700; }
+.quick-facts dd { margin: 0; color: var(--muted); }
+.main-column { min-width: 0; }
+.topbar {
+  position: sticky; top: 0; z-index: 20;
+  display: flex; align-items: center; gap: 0.75rem;
+  min-height: 3.7rem; padding: 0.55rem clamp(1rem, 3vw, 2.5rem);
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bg) 86%, transparent);
+  backdrop-filter: blur(1.1rem);
+}
+.topbar-title { font-weight: 700; letter-spacing: -0.01em; }
+.topbar-meta { color: var(--muted); font-size: 0.78rem; }
+.topbar-links { margin-left: auto; display: flex; gap: 0.55rem; align-items: center; }
+.topbar-links a {
+  border: 1px solid var(--line); border-radius: 999px; padding: 0.28rem 0.68rem;
+  background: var(--panel); color: var(--muted); text-decoration: none; font-size: 0.76rem;
+}
+.topbar-links a:hover { color: var(--accent); border-color: var(--accent-2); }
+.content { width: min(100%, 74rem); margin: 0 auto; padding: 2.4rem clamp(1rem, 3vw, 3rem) 5rem; }
+.hero { padding: 0.5rem 0 1.4rem; }
+.eyebrow { color: var(--accent); font-size: 0.72rem; font-weight: 750; letter-spacing: 0.16em; text-transform: uppercase; }
+.lede { margin: 0.75rem 0 1rem; max-width: 60rem; color: var(--muted); font-size: 1.08rem; }
+.hero-stats { display: flex; flex-wrap: wrap; gap: 0.55rem; margin-top: 0.9rem; }
+.stat {
+  display: inline-flex; align-items: center; gap: 0.38rem;
+  border: 1px solid var(--line); border-radius: 999px; padding: 0.28rem 0.7rem;
+  background: var(--panel); color: var(--muted); font-size: 0.76rem;
+}
+.stat strong { color: var(--text); }
+.note {
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
+  border-left: 3px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 7%, var(--panel));
+  border-radius: 0.8rem; padding: 0.75rem 0.9rem;
+}
+.note strong { color: var(--text); }
+.muted { color: var(--muted); }
+.small { font-size: 0.8rem; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 0.9rem; margin: 1rem 0; }
+.card {
+  background: var(--panel); border: 1px solid var(--line);
+  border-radius: 1rem; padding: 1rem 1.05rem; box-shadow: 0 0.4rem 1.4rem rgba(23, 22, 42, 0.04);
+}
+.card h3 { margin: 0 0 0.35rem; font-size: 0.98rem; }
+.table-wrap { overflow-x: auto; margin: 0.9rem 0; border: 1px solid var(--line); border-radius: 0.9rem; background: var(--panel); }
+table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
+th, td { text-align: left; vertical-align: top; padding: 0.65rem 0.75rem; border-bottom: 1px solid var(--line); }
+tr:last-child td { border-bottom: 0; }
+th { color: var(--faint); font-size: 0.66rem; font-weight: 750; letter-spacing: 0.09em; text-transform: uppercase; background: var(--panel-2); }
+.section-lead { color: var(--muted); max-width: 58rem; }
+.catalog-section { margin-top: 2rem; }
+.section-heading { display: flex; align-items: center; gap: 0.65rem; margin: 2.4rem 0 0.9rem; }
+.section-heading h2 { margin: 0; }
+.section-heading .count {
+  color: var(--muted); font-size: 0.72rem; border: 1px solid var(--line);
+  border-radius: 999px; padding: 0.15rem 0.55rem; background: var(--panel);
+}
+.action-card {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
+  margin: 1rem 0; border: 1px solid var(--line); border-radius: 1.1rem;
+  overflow: hidden; background: var(--panel); box-shadow: 0 0.55rem 1.8rem rgba(23, 22, 42, 0.05);
+  scroll-margin-top: 4.8rem;
+}
+.action-main { min-width: 0; padding: 1.15rem 1.2rem; border-right: 1px solid var(--line); }
+.action-code { min-width: 0; padding: 1.05rem; background: color-mix(in srgb, var(--panel-2) 55%, var(--panel)); }
+.action-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.7rem; flex-wrap: wrap; }
+.action-title { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+.action-title h3 { margin: 0; font-size: 1.02rem; }
+.action-id { color: var(--faint); font-size: 0.72rem; background: transparent; border: 0; padding: 0; }
+.action-desc { margin: 0.55rem 0 0.7rem; color: var(--muted); font-size: 0.86rem; }
+.badges { display: flex; flex-wrap: wrap; gap: 0.35rem; margin: 0.5rem 0; }
+.pill {
+  display: inline-flex; align-items: center; border: 1px solid var(--line);
+  border-radius: 999px; padding: 0.12rem 0.5rem; font-size: 0.66rem;
+  color: var(--muted); background: var(--panel-2); font-weight: 650;
+}
+.pill.safe { color: var(--ok); background: var(--ok-soft); border-color: color-mix(in srgb, var(--ok) 35%, var(--line)); }
+.pill.preview { color: var(--accent); background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); }
+.pill.danger { color: var(--danger); background: var(--danger-soft); border-color: color-mix(in srgb, var(--danger) 35%, var(--line)); }
+.method {
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 0.4rem; padding: 0.1rem 0.4rem; font-size: 0.65rem;
+  font-weight: 800; letter-spacing: 0.05em; color: var(--accent-ink);
+  background: linear-gradient(135deg, var(--accent), var(--accent-3));
+}
+.path-line { display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; margin: 0.4rem 0 0.65rem; font-size: 0.76rem; }
+.pill-row { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; }
+.perm-label { color: var(--faint); font-size: 0.72rem; }
+.confirm-box {
+  margin: 0.7rem 0; padding: 0.55rem 0.7rem; border: 1px solid color-mix(in srgb, var(--danger) 30%, var(--line));
+  border-radius: 0.7rem; background: var(--danger-soft); font-size: 0.78rem;
+}
+.result-note {
+  margin: 0.7rem 0 0.35rem; padding: 0.55rem 0.7rem;
+  border: 1px solid var(--line); border-radius: 0.7rem; background: var(--panel-2);
+  color: var(--muted); font-size: 0.79rem;
+}
+.result-note strong { color: var(--text); }
+.field-table { margin: 0.75rem 0 0; border: 1px solid var(--line); border-radius: 0.75rem; overflow: hidden; }
+.field-table table { font-size: 0.75rem; }
+.field-table th, .field-table td { padding: 0.45rem 0.55rem; }
+.tabs { display: flex; flex-direction: column; min-height: 100%; }
+.tab-list { display: inline-flex; gap: 0.25rem; padding: 0.22rem; border: 1px solid var(--line); border-radius: 0.7rem; background: var(--panel); align-self: flex-start; }
+.tab-button {
+  border: 0; border-radius: 0.5rem; padding: 0.33rem 0.7rem; cursor: pointer;
+  color: var(--muted); background: transparent; font-size: 0.76rem; font-weight: 650;
+}
+.tab-button:hover { color: var(--text); }
+.tab-button[aria-selected="true"] { color: var(--accent-ink); background: linear-gradient(135deg, var(--accent), var(--accent-3)); }
+.tab-panel { margin-top: 0.75rem; }
+.tab-panel[hidden] { display: none; }
+.request-bar { display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; margin-bottom: 0.55rem; font-size: 0.76rem; }
+.request-bar code { background: transparent; border: 0; padding: 0; color: var(--text); }
+.response-head { display: flex; align-items: center; gap: 0.45rem; margin-bottom: 0.55rem; color: var(--muted); font-size: 0.78rem; }
+.status-pill { color: var(--ok); background: var(--ok-soft); border: 1px solid color-mix(in srgb, var(--ok) 35%, var(--line)); border-radius: 999px; padding: 0.08rem 0.42rem; font-size: 0.65rem; font-weight: 750; }
+.anchor { scroll-margin-top: 5rem; }
+@media (max-width: 1180px) {
+  .app-shell { grid-template-columns: 16rem minmax(0, 1fr); }
+  .right-sidebar { display: none; }
+}
+@media (max-width: 860px) {
+  .app-shell { grid-template-columns: minmax(0, 1fr); }
+  .left-sidebar {
+    position: fixed; inset: 0 auto 0 0; width: min(19rem, 86vw); height: 100vh;
+    transform: translateX(-104%); transition: transform 0.18s ease; box-shadow: var(--shadow);
+  }
+  body.sidebar-open .left-sidebar { transform: translateX(0); }
+  body.sidebar-open::after { content: ""; position: fixed; inset: 0; z-index: 25; background: rgba(0, 0, 0, 0.42); }
+  .sidebar-close, .menu-button { display: inline-flex; }
+  .topbar-meta { display: none; }
+  .action-card { grid-template-columns: minmax(0, 1fr); }
+  .action-main { border-right: 0; border-bottom: 1px solid var(--line); }
+  .content { padding-top: 1.6rem; }
+}
+@media (max-width: 560px) {
+  .topbar { padding: 0.5rem 0.85rem; }
+  .topbar-links a { padding: 0.24rem 0.5rem; }
+  .content { padding: 1.2rem 0.85rem 3rem; }
+  th, td { padding: 0.5rem 0.45rem; }
+}
+"##;
+
+const DOCS_JS: &str = r##"
+(() => {
+  const body = document.body;
+  const toggle = document.querySelector('[data-menu-toggle]');
+  const close = document.querySelector('[data-menu-close]');
+  const setOpen = (open) => body.classList.toggle('sidebar-open', open);
+  toggle?.addEventListener('click', () => setOpen(!body.classList.contains('sidebar-open')));
+  close?.addEventListener('click', () => setOpen(false));
+  document.addEventListener('click', (event) => {
+    if (body.classList.contains('sidebar-open') && !event.target.closest('.left-sidebar') && !event.target.closest('[data-menu-toggle]')) setOpen(false);
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') setOpen(false);
+  });
+  document.querySelectorAll('[data-tabs]').forEach((root) => {
+    const buttons = [...root.querySelectorAll('[data-tab]')];
+    const panels = [...root.querySelectorAll('[data-panel]')];
+    const select = (name) => {
+      buttons.forEach((button) => {
+        const active = button.dataset.tab === name;
+        button.setAttribute('aria-selected', active ? 'true' : 'false');
+        button.tabIndex = active ? 0 : -1;
+      });
+      panels.forEach((panel) => {
+        const active = panel.dataset.panel === name;
+        panel.hidden = !active;
+        panel.classList.toggle('is-active', active);
+      });
+    };
+    buttons.forEach((button) => {
+      button.addEventListener('click', () => select(button.dataset.tab));
+      button.addEventListener('keydown', (event) => {
+        if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+        event.preventDefault();
+        const index = buttons.indexOf(button);
+        const next = buttons[(index + (event.key === 'ArrowRight' ? 1 : buttons.length - 1)) % buttons.length];
+        next.focus();
+        select(next.dataset.tab);
+      });
+    });
+    select(buttons[0]?.dataset.tab ?? 'request');
+  });
+  const links = [...document.querySelectorAll('.left-sidebar .side-link[href^="#"]')];
+  const targets = links.map((link) => document.querySelector(link.getAttribute('href'))).filter(Boolean);
+  if (links.length && targets.length && 'IntersectionObserver' in window) {
+    const observer = new IntersectionObserver((entries) => {
+      entries.forEach((entry) => {
+        if (!entry.isIntersecting) return;
+        links.forEach((link) => link.classList.toggle('is-active', link.getAttribute('href') === `#${entry.target.id}`));
+      });
+    }, { rootMargin: '-15% 0px -75% 0px', threshold: 0 });
+    targets.forEach((target) => observer.observe(target));
+  }
+})();
+"##;
+
 pub fn render_html() -> String {
-    let mut out = String::with_capacity(96 * 1024);
+    let mut out = String::with_capacity(320 * 1024);
     let specs = actions::specs();
-    let _ = write!(
-        out,
+    out.push_str(
         r##"<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>sheed panel API</title>
-<style>
-:root {{ color-scheme: light dark; --bg:#f6f8f7; --panel:#fff; --text:#17201d; --muted:#5e6b66; --line:#d9e2dd; --accent:#6b4bd6; --code:#f0f3f1; }}
-@media (prefers-color-scheme: dark) {{ :root {{ --bg:#0b1110; --panel:#111917; --text:#e8f0ec; --muted:#9eaaa4; --line:#26332f; --accent:#b9a6ff; --code:#0a0f0e; }} }}
-* {{ box-sizing: border-box; }}
-body {{ margin:0; background:var(--bg); color:var(--text); font:16px/1.6 system-ui, -apple-system, Segoe UI, sans-serif; }}
-a {{ color:var(--accent); }}
-header {{ position:sticky; top:0; z-index:2; background:color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter:blur(12px); border-bottom:1px solid var(--line); }}
-.wrap {{ width:min(76rem, 100% - 2rem); margin:0 auto; }}
-.bar {{ display:flex; align-items:center; gap:1rem; min-height:3.5rem; }}
-.brand {{ font-weight:800; letter-spacing:-.03em; font-size:1.05rem; text-decoration:none; color:var(--text); }}
-.brand span {{ color:var(--accent); }}
-.bar nav {{ margin-left:auto; display:flex; gap:.9rem; flex-wrap:wrap; font-size:.85rem; }}
-main {{ padding:2.5rem 0 5rem; }}
-h1 {{ font-size:clamp(2rem, 5vw, 3.4rem); line-height:1.05; letter-spacing:-.05em; margin:0 0 .75rem; }}
-h2 {{ font-size:1.5rem; letter-spacing:-.03em; margin:2.5rem 0 .8rem; }}
-h3 {{ font-size:1.02rem; margin:0; letter-spacing:-.01em; }}
-p {{ margin:.5rem 0; }}
-.lede {{ font-size:1.08rem; color:var(--muted); max-width:58rem; }}
-.grid {{ display:grid; grid-template-columns:repeat(auto-fit, minmax(16rem, 1fr)); gap:1rem; }}
-.card {{ background:var(--panel); border:1px solid var(--line); border-radius:1rem; padding:1.1rem; }}
-.card h3 {{ margin-bottom:.35rem; }}
-.muted {{ color:var(--muted); }}
-.small {{ font-size:.82rem; }}
-code, pre {{ font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }}
-code {{ background:var(--code); border:1px solid var(--line); border-radius:.35rem; padding:.1rem .32rem; font-size:.86em; }}
-pre {{ background:var(--code); border:1px solid var(--line); border-radius:.7rem; padding:.9rem; overflow:auto; font-size:.8rem; line-height:1.5; }}
-table {{ width:100%; border-collapse:collapse; font-size:.85rem; }}
-th, td {{ text-align:left; vertical-align:top; padding:.55rem .6rem; border-bottom:1px solid var(--line); }}
-th {{ color:var(--muted); font-weight:650; font-size:.72rem; text-transform:uppercase; letter-spacing:.07em; }}
-.action {{ background:var(--panel); border:1px solid var(--line); border-radius:1rem; padding:1rem; margin:.8rem 0; }}
-.action-head {{ display:flex; gap:.75rem; align-items:flex-start; justify-content:space-between; flex-wrap:wrap; }}
-.pill {{ display:inline-block; border:1px solid var(--line); border-radius:999px; padding:.1rem .45rem; font-size:.68rem; color:var(--muted); }}
-.pill.danger {{ color:#b23b3b; border-color:#d99; }}
-.pill.safe {{ color:#187a55; border-color:#8cc; }}
-.path {{ font-size:.78rem; word-break:break-all; }}
-.cat-nav {{ display:flex; gap:.4rem; flex-wrap:wrap; margin:1rem 0 2rem; }}
-.cat-nav a {{ text-decoration:none; border:1px solid var(--line); border-radius:999px; padding:.25rem .6rem; font-size:.78rem; background:var(--panel); }}
-.note {{ border-left:3px solid var(--accent); background:color-mix(in srgb, var(--accent) 8%, var(--panel)); padding:.65rem .8rem; border-radius:0 .6rem .6rem 0; }}
-.anchor {{ scroll-margin-top:4.5rem; }}
-@media (max-width:700px) {{ .bar {{ align-items:flex-start; padding:.7rem 0; }} .bar nav {{ margin-left:0; }} table {{ font-size:.78rem; }} th,td {{ padding:.45rem .35rem; }} }}
-</style>
+<meta name="theme-color" content="#0f1417">
+<title>sheed API documentation</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<style>"##,
+    );
+    out.push_str(DOCS_CSS);
+    out.push_str(
+        r##"</style>
 </head>
 <body>
-<header><div class="wrap bar"><a class="brand" href="/">sheed<span> API</span></a><nav><a href="#base-paths">Base paths</a><a href="#auth">Auth</a><a href="#scopes">Scopes</a><a href="#compatibility">Compatibility</a><a href="#page-templates">Templates</a><a href="#endpoints">Endpoints</a><a href="#actions">Actions</a><a href="/api/v1/docs">JSON</a><a href="/">Panel</a></nav></div></header>
-<main class="wrap">
+<a class="skip-link" href="#main">Skip to content</a>
+<div class="app-shell">
+"##,
+    );
+    render_left_sidebar(&mut out, &specs);
+    out.push_str(
+        r##"<div class="main-column">
+"##,
+    );
+    render_topbar(&mut out);
+    out.push_str(
+        r##"<main class="content" id="main">
+"##,
+    );
+    render_hero(&mut out, &specs);
+    render_guide_sections(&mut out);
+    render_endpoints(&mut out);
+    render_catalog(&mut out, &specs);
+    render_errors(&mut out);
+    out.push_str(
+        r##"</main>
+</div>
+"##,
+    );
+    render_right_sidebar(&mut out, &specs);
+    out.push_str(
+        r##"</div>
+<script>"##,
+    );
+    out.push_str(DOCS_JS);
+    out.push_str("</script>\n</body>\n</html>\n");
+    out
+}
+
+fn render_left_sidebar(out: &mut String, specs: &[ActionSpec]) {
+    out.push_str(
+        r##"<aside class="sidebar left-sidebar" id="sidebar" aria-label="Documentation navigation">
+<div class="sidebar-head"><a class="brand" href="/">"##,
+    );
+    out.push_str(WRENCH_LOGO_SVG);
+    out.push_str(
+        r##"<span class="brand-copy"><strong>sheed</strong><small>API docs</small></span></a><button type="button" class="sidebar-close" data-menu-close aria-label="Close navigation">&times;</button></div>
+<nav class="side-nav">
+<p class="side-label">Guide</p>
+"##,
+    );
+    for (id, title) in GUIDE_LINKS {
+        let _ = writeln!(
+            out,
+            "<a class=\"side-link\" href=\"#{}\">{}</a>",
+            escape(id),
+            escape(title)
+        );
+    }
+    out.push_str("<p class=\"side-label\">Action catalog</p>\n");
+    for category in categories(specs) {
+        let count = specs
+            .iter()
+            .filter(|action| action.category == category)
+            .count();
+        let _ = writeln!(
+            out,
+            "<a class=\"side-link\" href=\"#category-{}\"><span>{}</span><span class=\"count\">{count}</span></a>",
+            escape(&anchor(&category)),
+            escape(&category_title(&category))
+        );
+    }
+    out.push_str(
+        r##"</nav>
+<div class="sidebar-foot"><a href="/api/v1/docs">Machine-readable JSON</a><a href="/">Open sheed panel</a></div>
+</aside>
+"##,
+    );
+}
+
+fn render_topbar(out: &mut String) {
+    out.push_str(
+        r##"<header class="topbar"><button type="button" class="menu-button" data-menu-toggle aria-label="Open navigation">&#9776;</button><span class="topbar-title">API documentation</span><span class="topbar-meta">Native + compatibility facades</span><div class="topbar-links"><a href="/api/v1/docs">JSON</a><a href="/docs">Reload</a><a href="/">Panel</a></div></header>
+"##,
+    );
+}
+
+fn render_hero(out: &mut String, specs: &[ActionSpec]) {
+    let _ = write!(
+        out,
+        r##"<section class="hero anchor" id="overview">
+<p class="eyebrow">sheed developer reference</p>
 <h1>Panel management API</h1>
 <p class="lede">One permission-aware action contract for subscriptions, quotas, nodes, inbounds, outbounds, accounts, logs, backups, and the panel itself. The manifest is the source of truth: the CLI and web UI render exactly what this page documents.</p>
-<div class="note">Base URL: <code>https://&lt;panel-host&gt;</code>. All action endpoints use bearer authentication and JSON bodies. Unknown fields are rejected; missing required fields return <code>400</code>.</div>
+<div class="note"><strong>Base URL:</strong> <code>https://&lt;panel-host&gt;</code>. All action endpoints use bearer authentication and JSON bodies. Unknown fields are rejected; missing required fields return <code>400</code>.</div>
+<div class="hero-stats"><span class="stat"><strong>{}</strong> actions</span><span class="stat"><strong>{}</strong> documented endpoints</span><span class="stat"><strong>/api/v1</strong> native API</span><span class="stat"><strong>/mb</strong> Marzban</span><span class="stat"><strong>/pg</strong> PasarGuard</span></div>
+</section>
+"##,
+        specs.len(),
+        documented_endpoints().len()
+    );
+}
 
-<h2 id="base-paths" class="anchor">Panel and subscription base paths</h2>
-<p>The panel base path and the subscription base path are independent settings:</p>
-<table><thead><tr><th>Concept</th><th>Setting</th><th>Example</th><th>Result</th></tr></thead><tbody>
+fn render_guide_sections(out: &mut String) {
+    out.push_str(
+        r##"<section class="guide-section" id="base-paths">
+<h2 class="anchor">Panel and subscription base paths</h2>
+<p class="section-lead">The panel base path and the subscription base path are independent settings:</p>
+<div class="table-wrap"><table><thead><tr><th>Concept</th><th>Setting</th><th>Example</th><th>Result</th></tr></thead><tbody>
 <tr><td>Panel base</td><td><code>api.public_url</code> (scheme, host, optional path)</td><td><code>https://panel.example/panel</code></td><td>Panel UI and APIs are externally addressed under <code>/panel</code>; the native API is <code>https://panel.example/panel/api/v1/...</code>, Marzban is <code>https://panel.example/panel/mb</code>, and PasarGuard is <code>https://panel.example/panel/pg</code>.</td></tr>
 <tr><td>Subscription base path</td><td><code>api.sub_base_path</code> (default <code>sub/</code>)</td><td><code>sub/</code></td><td>Subscription URLs are built from the panel origin only: <code>https://panel.example/sub/&lt;token&gt;</code>. They are never nested under the panel base path.</td></tr>
-</tbody></table>
+</tbody></table></div>
 <pre>[api]
 public_url = "https://panel.example/panel"  # panel base path: /panel
-sub_base_path = "sub/"                     # -> https://panel.example/sub/&lt;token&gt;</pre>
+sub_base_path = "sub/"                     # -&gt; https://panel.example/sub/&lt;token&gt;</pre>
 <p class="small muted">Change <code>sub_base_path</code> (for example to <code>links/</code>) without moving the panel. The subscription base path is resolved against the origin of <code>public_url</code>, and all facades return absolute subscription URLs using it. The legacy <code>/sub/&lt;token&gt;</code> route remains accepted as an alias when a custom subscription base path is configured.</p>
+</section>
 
-<h2 id="auth" class="anchor">Authentication</h2>
+<section class="guide-section" id="auth">
+<h2 class="anchor">Authentication</h2>
 <div class="grid">
-<div class="card"><h3>1. Sign in</h3><p class="small muted">Exchange a panel username and password. The raw token is returned once.</p><pre>curl -sS https://panel.example/api/v1/auth/login \\
-  -H 'Content-Type: application/json' \\
-  -d '{{"username":"root","password":"..."}}'</pre></div>
+<div class="card"><h3>1. Sign in</h3><p class="small muted">Exchange a panel username and password. The raw token is returned once.</p><pre>curl -sS https://panel.example/api/v1/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"root","password":"..."}'</pre></div>
 <div class="card"><h3>2. Authorize</h3><p class="small muted">Send the token on every management request.</p><pre>Authorization: Bearer &lt;token&gt;</pre></div>
-<div class="card"><h3>3. Discover</h3><p class="small muted">Read the filtered manifest before calling an action.</p><pre>curl -sS https://panel.example/api/v1/manifest \\
+<div class="card"><h3>3. Discover</h3><p class="small muted">Read the filtered manifest before calling an action.</p><pre>curl -sS https://panel.example/api/v1/manifest \
   -H 'Authorization: Bearer &lt;token&gt;'</pre></div>
 </div>
 <p class="small muted">The first owner is created locally with <code>sheed-panel -C /srv/sheed/panel setup --username root</code>. There is no remote owner-creation endpoint.</p>
+</section>
 
-<h2 id="scopes" class="anchor">Owner and admin accounts</h2>
-<table><thead><tr><th>Account</th><th>Access</th></tr></thead><tbody>
+<section class="guide-section" id="scopes">
+<h2 class="anchor">Owner and admin accounts</h2>
+<div class="table-wrap"><table><thead><tr><th>Account</th><th>Access</th></tr></thead><tbody>
 <tr><td><code>owner</code></td><td>Superuser with <code>*</code>. Exactly one owner exists.</td></tr>
 <tr><td><code>admin</code></td><td>A panel login with any combination of the permission scopes below. No fixed role bundle is implied.</td></tr>
-</tbody></table>
+</tbody></table></div>
 <p class="note"><strong>Users are subscriptions.</strong> A user is a customer account managed through the <code>subscriptions.*</code> scopes. Only the owner and admins can sign in to the panel.</p>
 <h3>Permission scopes</h3>
-<table><thead><tr><th>Scope</th><th>Group</th><th>Allows</th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th>Scope</th><th>Group</th><th>Allows</th></tr></thead><tbody>
 <tr><td><code>subscriptions.read</code></td><td>Users</td><td>Read users, access groups, quotas, assignments, and subscription access.</td></tr>
 <tr><td><code>subscriptions.write</code></td><td>Users</td><td>Create users, add quotas, assign access groups, and edit provisioning templates.</td></tr>
 <tr><td><code>vouchers.write</code></td><td>Users</td><td>Redeem voucher tokens and bootstrap or top up subscriptions.</td></tr>
@@ -247,32 +685,21 @@ sub_base_path = "sub/"                     # -> https://panel.example/sub/&lt;to
 <tr><td><code>panel.admins.write</code></td><td>Panel</td><td>Create, scope, disable, reset, and delete panel admin accounts and their tokens.</td></tr>
 <tr><td><code>subscriptions.templates.read</code></td><td>Subscriptions</td><td>Read subscription page templates, settings, and per-user overrides.</td></tr>
 <tr><td><code>subscriptions.templates.write</code></td><td>Subscriptions</td><td>Manage page templates, admin-wide defaults, and per-user overrides.</td></tr>
-</tbody></table>
+</tbody></table></div>
 <p class="small muted">Actions require every listed permission. The manifest hides actions the principal cannot execute. Subscription scopes can be <strong>all-data</strong> or <strong>own-data</strong>; own-data limits an admin or API key to subscriptions whose <code>managed_by</code> is that admin. A scoped admin can only grant scopes it already holds, and cannot modify the owner or a more-privileged admin.</p>
+</section>
 
-<h2 id="page-templates" class="anchor">Subscription page templates</h2>
-<p>The public subscription URL serves the built-in SolidJS page unless an admin selects a custom template. The effective page is resolved as <strong>per-user override → admin-wide default → built-in page</strong>. Settings are merged in the same order, with per-user keys overriding default keys.</p>
-<ul>
-<li>Templates are HTML with Jinja-compatible syntax and are rendered server-side.</li>
-<li>Top-level context includes <code>name</code>, <code>subscription_id</code>, <code>user_id</code>, <code>access_group_id</code>, <code>access_group_name</code>, <code>access_group_description</code>, <code>subscription_url</code>, <code>settings</code>, <code>page_template</code>, quota totals, <code>quotas</code>, <code>profiles</code>, <code>replica</code>, and <code>live_data</code>.</li>
-<li>Panel-rendered pages set <code>live_data: true</code> with live amount/usage data, <code>quotas</code>, and <code>profiles</code>. Replica-node pages set <code>replica: true</code> and <code>live_data: false</code>; usage totals are <code>null</code> and <code>quotas</code>/<code>profiles</code> are empty arrays, so templates should guard those fields with <code>{{% if live_data %}}</code>.</li>
-<li>Precompiled JSX output can be stored as HTML. Template scripts run sandboxed with an opaque origin and cannot read panel storage.</li>
-<li>Common settings: <code>title</code>, <code>subtitle</code>, <code>brand_name</code>, <code>eyebrow</code>, <code>support_url</code>, and <code>custom_css</code>.</li>
-<li><code>observations</code> presents direct quota usage windows and source-IP access windows reported by node cores, bounded by the configured retention window. It does not pair subscription fetches to inbound sessions or infer device identity.</li>
-</ul>
-<pre>&lt;h1&gt;&#123;&#123; settings.title &#125;&#125;&lt;/h1&gt;
-&lt;p&gt;&#123;&#123; name &#125;&#125;&lt;/p&gt;</pre>
-
-<h2 id="compatibility" class="anchor">Marzban and PasarGuard compatibility facades</h2>
-<p>sheed exposes one native API and two frozen compatibility projections over the same subscriptions and billing ledger. Compatibility facades are translation layers, not second panels: they do not keep separate users, quotas, or access data.</p>
-<table><thead><tr><th>Surface</th><th>Base prefix</th><th>Authentication and purpose</th></tr></thead><tbody>
+<section class="guide-section" id="compatibility">
+<h2 class="anchor">Marzban and PasarGuard compatibility facades</h2>
+<p class="section-lead">sheed exposes one native API and two frozen compatibility projections over the same subscriptions and billing ledger. Compatibility facades are translation layers, not second panels: they do not keep separate users, quotas, or access data.</p>
+<div class="table-wrap"><table><thead><tr><th>Surface</th><th>Base prefix</th><th>Authentication and purpose</th></tr></thead><tbody>
 <tr><td>sheed native API</td><td><code>/api/v1</code></td><td>Always enabled. Bearer tokens or panel API keys; full action manifest and management surface.</td></tr>
 <tr><td>Marzban v0.8.4 facade</td><td><code>/mb</code> (bots append <code>/api/...</code>)</td><td>Bearer login via <code>POST /mb/api/admin/token</code>. Frozen Marzban user/admin/system/inbounds shapes.</td></tr>
 <tr><td>PasarGuard v5.6.0 facade</td><td><code>/pg</code> (bots append <code>/api/...</code>)</td><td>Bearer or <code>X-Api-Key</code>; <code>POST /pg/api/admin/token</code> and <code>/pg/openapi.json</code>. Frozen PasarGuard user/group/admin/system shapes.</td></tr>
-</tbody></table>
+</tbody></table></div>
 <p>Both facades share the compatibility user mapping table, so a user created through one prefix is visible through the other. Quota updates mutate fixed-billing quota #0 in place and preserve used bytes. Subscription fetches update the shared history table exposed by PasarGuard <code>/pg/api/user/.../sub_update</code>.</p>
 <h3>Concept translation</h3>
-<table><thead><tr><th>sheed element</th><th>Marzban v0.8.4</th><th>PasarGuard v5.6.0</th></tr></thead><tbody>
+<div class="table-wrap"><table><thead><tr><th>sheed element</th><th>Marzban v0.8.4</th><th>PasarGuard v5.6.0</th></tr></thead><tbody>
 <tr><td>Subscription / customer</td><td>User keyed by <code>username</code> (no numeric user ID); <code>/mb/api/user/&lt;username&gt;</code>.</td><td>User with numeric <code>id</code> equal to the subscription ID; <code>/pg/api/user/&lt;username&gt;</code>, <code>/pg/api/user/by-id/&lt;id&gt;</code>, and <code>/pg/api/user/by-username/&lt;username&gt;</code>.</td></tr>
 <tr><td>Fixed quota #0</td><td><code>data_limit</code> (bytes) and <code>expire</code> (absolute Unix time), with <code>data_limit_reset_strategy</code> metadata.</td><td><code>data_limit</code> and ISO 8601 <code>expire</code>; quota #0 updated in place. Unlimited/never is <code>null</code> on output and <code>0</code>/null on input.</td></tr>
 <tr><td>Access Group</td><td>Synthetic inbound under <code>vmess</code>, <code>vless</code>, <code>trojan</code>, and <code>shadowsocks</code>; tag is the Access Group ID. User <code>inbounds</code> tags select one enabled group.</td><td>Stable numeric PasarGuard group ID mapped to one sheed Access Group; <code>GET /pg/api/groups</code> lists them. User <code>group_ids</code> selects at most one enabled group.</td></tr>
@@ -282,16 +709,38 @@ sub_base_path = "sub/"                     # -> https://panel.example/sub/&lt;to
 <tr><td>Panel admin</td><td>Admin with <code>is_sudo</code> derived from owner/<code>*</code>; own-data admins see only their managed subscriptions.</td><td>Read-only built-in roles <code>owner</code>, <code>administrator</code>, and <code>operator</code> derived from sheed scopes; <code>/pg/api/admins</code> exposes ownership and traffic totals.</td></tr>
 <tr><td>Audit and fetch history</td><td><code>sub_updated_at</code> and <code>sub_last_user_agent</code> response fields are reserved.</td><td><code>/pg/api/user/.../sub_update</code> lists bounded per-user-agent fetch history (time, IP, HWID).</td></tr>
 <tr><td>Out of scope</td><td>Admin CRUD, nodes, hosts, core logs, and user templates are not projected; use <code>/api/v1</code>.</td><td>Admin writes, per-admin limits, custom roles, templates, group mutations, nodes/hosts/cores/settings, and API-key management are not projected; use <code>/api/v1</code>.</td></tr>
-</tbody></table>
+</tbody></table></div>
 <ul>
 <li>Every compatibility username maps one-to-one to a fixed-billing subscription. Switching a subscription to stacked billing through the native API makes facade quota writes reject with <code>409</code>.</li>
 <li>Stored <code>disabled</code> and <code>on_hold</code> status is returned by both facades but is not yet projected into node traffic enforcement; calendar reset strategies are stored but not scheduled.</li>
 <li>Mutations that delete a subscription with voucher redemption history still follow the native <code>409</code> retention rule.</li>
 </ul>
+</section>
 
-<h2 id="endpoints" class="anchor">HTTP endpoints</h2>
-<table><thead><tr><th>Method</th><th>Path</th><th>Auth</th><th>Purpose</th></tr></thead><tbody>
-"##
+<section class="guide-section" id="page-templates">
+<h2 class="anchor">Subscription page templates</h2>
+<p>The public subscription URL serves the built-in SolidJS page unless an admin selects a custom template. The effective page is resolved as <strong>per-user override → admin-wide default → built-in page</strong>. Settings are merged in the same order, with per-user keys overriding default keys.</p>
+<ul>
+<li>Templates are HTML with Jinja-compatible syntax and are rendered server-side.</li>
+<li>Top-level context includes <code>name</code>, <code>subscription_id</code>, <code>user_id</code>, <code>access_group_id</code>, <code>access_group_name</code>, <code>access_group_description</code>, <code>subscription_url</code>, <code>settings</code>, <code>page_template</code>, quota totals, <code>quotas</code>, <code>profiles</code>, <code>replica</code>, and <code>live_data</code>.</li>
+<li>Panel-rendered pages set <code>live_data: true</code> with live amount/usage data, <code>quotas</code>, and <code>profiles</code>. Replica-node pages set <code>replica: true</code> and <code>live_data: false</code>; usage totals are <code>null</code> and <code>quotas</code>/<code>profiles</code> are empty arrays, so templates should guard those fields with <code>{% if live_data %}</code>.</li>
+<li>Precompiled JSX output can be stored as HTML. Template scripts run sandboxed with an opaque origin and cannot read panel storage.</li>
+<li>Common settings: <code>title</code>, <code>subtitle</code>, <code>brand_name</code>, <code>eyebrow</code>, <code>support_url</code>, and <code>custom_css</code>.</li>
+<li><code>observations</code> presents direct quota usage windows and source-IP access windows reported by node cores, bounded by the configured retention window. It does not pair subscription fetches to inbound sessions or infer device identity.</li>
+</ul>
+<pre>&lt;h1&gt;&#123;&#123; settings.title &#125;&#125;&lt;/h1&gt;
+&lt;p&gt;&#123;&#123; name &#125;&#125;&lt;/p&gt;</pre>
+</section>
+"##,
+    );
+}
+
+fn render_endpoints(out: &mut String) {
+    out.push_str(
+        r##"<section class="guide-section" id="endpoints">
+<h2 class="anchor">HTTP endpoints</h2>
+<div class="table-wrap"><table><thead><tr><th>Method</th><th>Path</th><th>Auth</th><th>Purpose</th></tr></thead><tbody>
+"##,
     );
     for (method, path, auth, purpose) in documented_endpoints() {
         let _ = writeln!(
@@ -303,25 +752,24 @@ sub_base_path = "sub/"                     # -> https://panel.example/sub/&lt;to
             escape(purpose)
         );
     }
+    out.push_str(
+        r##"</tbody></table></div>
+<p class="small muted">Action path: <code>POST /api/v1/actions/&lt;id&gt;</code>. A preview, when available, is <code>POST /api/v1/actions/&lt;id&gt;/preview</code>. Mutations accept an optional <code>Idempotency-Key</code> header.</p>
+</section>
+"##,
+    );
+}
+
+fn render_catalog(out: &mut String, specs: &[ActionSpec]) {
     let _ = write!(
         out,
-        r##"</tbody></table>
-<p class="small muted">Action path: <code>POST /api/v1/actions/{{id}}</code>. A preview, when available, is <code>POST /api/v1/actions/{{id}}/preview</code>. Mutations accept an optional <code>Idempotency-Key</code> header.</p>
-
-<h2 id="actions" class="anchor">Action catalog</h2>
-<div class="cat-nav">
-"##
+        r##"<section id="actions">
+<div class="section-heading"><h2 class="anchor">Action catalog</h2><span class="count">{} actions</span></div>
+<p class="section-lead">Every card pairs the permission and field contract on the left with tabbed request and response examples on the right.</p>
+"##,
+        specs.len()
     );
-    for category in categories(&specs) {
-        let _ = writeln!(
-            out,
-            "<a href=\"#category-{}\">{}</a>",
-            escape(&anchor(&category)),
-            escape(&category_title(&category))
-        );
-    }
-    let _ = writeln!(out, "</div>");
-    for category in categories(&specs) {
+    for category in categories(specs) {
         let category_actions: Vec<&ActionSpec> = specs
             .iter()
             .filter(|action| action.category == category)
@@ -329,47 +777,112 @@ sub_base_path = "sub/"                     # -> https://panel.example/sub/&lt;to
         if category_actions.is_empty() {
             continue;
         }
+        let category_anchor = anchor(&category);
         let _ = writeln!(
             out,
-            "<h2 id=\"category-{}\" class=\"anchor\">{}</h2>",
-            escape(&anchor(&category)),
-            escape(&category_title(&category))
+            "<section class=\"catalog-section anchor\" id=\"category-{}\"><div class=\"section-heading\"><h2>{}</h2><span class=\"count\">{} actions</span></div>",
+            escape(&category_anchor),
+            escape(&category_title(&category)),
+            category_actions.len()
         );
         for action in category_actions {
-            render_action(&mut out, action);
+            render_action(out, action);
         }
+        out.push_str("</section>\n");
     }
-    let _ = write!(
-        out,
-        r##"<h2 id="errors" class="anchor">Errors and replay</h2>
-<p><code>400</code> validation, <code>401</code> missing or invalid bearer token, <code>403</code> missing permission, <code>404</code> missing resource, <code>409</code> conflict, <code>429</code> too many concurrent actions, <code>503</code> detached control server.</p>
+    out.push_str("</section>\n");
+}
+
+fn render_errors(out: &mut String) {
+    out.push_str(
+        r##"<section class="guide-section" id="errors">
+<h2 class="anchor">Errors and replay</h2>
+<div class="note"><strong>Status codes:</strong> <code>400</code> validation, <code>401</code> missing or invalid bearer token, <code>403</code> missing permission, <code>404</code> missing resource, <code>409</code> conflict, <code>429</code> too many concurrent actions, <code>503</code> detached control server.</div>
 <p>Mutating actions accept an <code>Idempotency-Key</code> header; a retry with the same key returns the cached result. Reusing a key for a different action returns <code>409</code>.</p>
+<pre>{ "error": { "code": "bad_request", "message": "human-readable explanation" } }</pre>
 <p class="small muted">Generated from the live action manifest. Machine-readable version: <a href="/api/v1/docs">/api/v1/docs</a>.</p>
-</main></body></html>"##
+</section>
+"##,
     );
-    out
+}
+
+fn render_right_sidebar(out: &mut String, specs: &[ActionSpec]) {
+    out.push_str(
+        r##"<aside class="sidebar right-sidebar" aria-label="On this page">
+<p class="side-label">On this page</p>
+<nav class="side-nav">
+"##,
+    );
+    for (id, title) in GUIDE_LINKS {
+        let _ = writeln!(
+            out,
+            "<a class=\"side-link\" href=\"#{}\">{}</a>",
+            escape(id),
+            escape(title)
+        );
+    }
+    out.push_str(
+        r##"</nav>
+<div class="quick-facts"><dl>
+<dt>Base URL</dt><dd><code>https://&lt;panel-host&gt;</code></dd>
+<dt>Auth</dt><dd><code>Authorization: Bearer &lt;token&gt;</code></dd>
+<dt>Native API</dt><dd><code>/api/v1</code></dd>
+<dt>Marzban</dt><dd><code>/mb/api/...</code></dd>
+<dt>PasarGuard</dt><dd><code>/pg/api/...</code></dd>
+</dl></div>
+"##,
+    );
+    let _ = writeln!(
+        out,
+        "<p class=\"small muted\" style=\"margin-top:1rem\">{count} actions documented.</p>\n</aside>\n",
+        count = specs.len()
+    );
 }
 
 fn render_action(out: &mut String, action: &ActionSpec) {
-    let _ = writeln!(
+    let action_anchor = anchor(&action.id);
+    let example = example_body(action);
+    let curl = format!(
+        "curl -sS -X {} https://panel.example{} \\\n  -H 'Authorization: Bearer <token>' \\\n  -H 'Content-Type: application/json' \\\n  -d '{}'",
+        action.method, action.path, example
+    );
+    let response = serde_json::to_string_pretty(&json!({
+        "action": action.id,
+        "ok": true,
+        "result": action.result,
+    }))
+    .unwrap_or_else(|_| "{}".into());
+    let _ = write!(
         out,
-        "<article class=\"action\" id=\"action-{}\"><div class=\"action-head\"><div><h3>{}</h3><p class=\"muted small\">{}</p></div><div><span class=\"pill\">{}</span>{}{}</div></div><p class=\"path\"><code>{}</code> <code>{}</code></p>",
-        escape(&anchor(&action.id)),
-        escape(&action.title),
-        escape(&action.description),
-        escape(&action.category),
-        if action.safe {
+        r##"<article class="action-card" id="action-{anchor}">
+<div class="action-main">
+<header class="action-head"><div class="action-title"><span class="method">{method}</span><h3>{title}</h3></div><code class="action-id">{id}</code></header>
+<p class="action-desc">{description}</p>
+<div class="badges"><span class="pill">{category}</span>{safe}{preview}{audit}</div>
+<div class="path-line"><span class="method">{method}</span><code>{path}</code></div>
+"##,
+        anchor = escape(&action_anchor),
+        method = escape(&action.method),
+        title = escape(&action.title),
+        id = escape(&action.id),
+        description = escape(&action.description),
+        category = escape(&action.category),
+        safe = if action.safe {
             " <span class=\"pill safe\">safe</span>"
         } else {
             ""
         },
-        if action.previewable {
-            " <span class=\"pill\">preview</span>"
+        preview = if action.previewable {
+            " <span class=\"pill preview\">previewable</span>"
         } else {
             ""
         },
-        escape(&action.method),
-        escape(&action.path)
+        audit = if action.audit_read {
+            " <span class=\"pill\">audited read</span>"
+        } else {
+            ""
+        },
+        path = escape(&action.path),
     );
     if !action.permissions.is_empty() {
         let permissions = action
@@ -380,60 +893,84 @@ fn render_action(out: &mut String, action: &ActionSpec) {
             .join(" ");
         let _ = writeln!(
             out,
-            "<p class=\"small muted\">Permissions: {permissions}</p>"
+            "<div class=\"pill-row\"><span class=\"perm-label\">Requires</span> {permissions}</div>"
         );
     }
     if let Some(confirm) = &action.confirm {
         let _ = writeln!(
             out,
-            "<p class=\"small\"><span class=\"pill danger\">{}</span> {}</p>",
+            "<div class=\"confirm-box\"><span class=\"pill danger\">{}</span> {}</div>",
             escape(&confirm.confirm_label),
             escape(&confirm.body)
         );
     }
+    let _ = writeln!(
+        out,
+        "<div class=\"result-note\"><strong>Returns:</strong> {}</div>",
+        escape(&action.result)
+    );
     if !action.fields.is_empty() {
-        let _ = writeln!(
-            out,
-            "<table><thead><tr><th>Field</th><th>Type</th><th>Required</th><th>Default</th><th>Notes</th></tr></thead><tbody>"
-        );
+        out.push_str("<div class=\"field-table\"><table><thead><tr><th>Field</th><th>Type</th><th>Required</th><th>Default</th><th>Notes</th></tr></thead><tbody>");
         for field in &action.fields {
+            let choices = if field.choices.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " Choices: {}.",
+                    field
+                        .choices
+                        .iter()
+                        .map(|choice| format!("<code>{}</code>", escape(&choice.value)))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            };
+            let default = field
+                .default
+                .as_ref()
+                .map(|value| format!("<code>{}</code>", escape(&value.to_string())))
+                .unwrap_or_else(|| "&mdash;".into());
             let _ = writeln!(
                 out,
                 "<tr><td><code>{}</code></td><td>{}</td><td>{}</td><td>{}</td><td>{}{}</td></tr>",
                 escape(&field.name),
                 escape(field_kind(field.kind)),
                 if field.required { "yes" } else { "no" },
-                field
-                    .default
-                    .as_ref()
-                    .map(|value| format!("<code>{}</code>", escape(&value.to_string())))
-                    .unwrap_or_else(|| "—".into()),
+                default,
                 escape(&field.description),
-                if field.choices.is_empty() {
-                    String::new()
-                } else {
-                    format!(
-                        " Choices: {}.",
-                        field
-                            .choices
-                            .iter()
-                            .map(|choice| format!("<code>{}</code>", escape(&choice.value)))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    )
-                }
+                choices
             );
         }
-        let _ = writeln!(out, "</tbody></table>");
+        out.push_str("</tbody></table></div>");
     }
-    let example = example_body(action);
-    let _ = writeln!(
+    let _ = write!(
         out,
-        "<pre>curl -sS -X POST https://panel.example{} \\\n  -H 'Authorization: Bearer &lt;token&gt;' \\\n  -H 'Content-Type: application/json' \\\n  -d '{}'</pre>",
-        escape(&action.path),
-        escape(&example)
+        r##"</div>
+<div class="action-code">
+<div class="tabs" data-tabs>
+<div class="tab-list" role="tablist" aria-label="Request and response examples">
+<button type="button" class="tab-button" role="tab" data-tab="request" aria-selected="true">Request</button>
+<button type="button" class="tab-button" role="tab" data-tab="response" aria-selected="false" tabindex="-1">Response</button>
+</div>
+<div class="tab-panel is-active" role="tabpanel" data-panel="request">
+<div class="request-bar"><span class="method">{method}</span><code>{path}</code></div>
+<pre>{curl}</pre>
+</div>
+<div class="tab-panel" role="tabpanel" data-panel="response" hidden>
+<div class="response-head"><span class="status-pill">200 OK</span><span>{result}</span></div>
+<p class="small muted">Illustrative success shape; the exact payload follows the action result described on the left.</p>
+<pre>{response}</pre>
+</div>
+</div>
+</div>
+</article>
+"##,
+        method = escape(&action.method),
+        path = escape(&action.path),
+        curl = escape(&curl),
+        result = escape(&action.result),
+        response = escape(&response),
     );
-    let _ = writeln!(out, "</article>");
 }
 
 fn example_body(action: &ActionSpec) -> String {
@@ -645,6 +1182,14 @@ mod tests {
         assert!(html.contains("Marzban and PasarGuard compatibility facades"));
         assert!(html.contains("sub_base_path"));
         assert!(html.contains("Access Group"));
+        assert!(html.contains("left-sidebar"));
+        assert!(html.contains("right-sidebar"));
+        assert!(html.contains("rel=\"icon\""));
+        assert!(html.contains("brand-svg"));
+        assert!(html.contains("data-tab=\"request\""));
+        assert!(html.contains("data-tab=\"response\""));
+        assert!(html.contains(">Request</button>"));
+        assert!(html.contains(">Response</button>"));
         let json = render_json();
         assert_eq!(json["version"], 1);
         assert_eq!(
