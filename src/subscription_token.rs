@@ -266,11 +266,7 @@ mod tests {
         );
         assert_eq!(path_at("links", "alias?x=1"), "/links/alias%3Fx=1");
         assert_eq!(
-            url_with_base(
-                "https://panel.example/panel/",
-                "links/",
-                "legacy-package/token"
-            ),
+            url_with_base("https://panel.example/", "links/", "legacy-package/token"),
             "https://panel.example/links/legacy-package/token"
         );
         assert_eq!(
