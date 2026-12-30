@@ -359,3 +359,14 @@ pub(super) async fn assign_access_group(
 pub(super) fn now() -> u64 {
     super::now_secs()
 }
+
+pub(super) async fn openapi() -> axum::Json<Value> {
+    axum::Json(json!({
+        "openapi": "3.1.0",
+        "info": {
+            "title": "PasarGuard",
+            "version": crate::panel::pasarguard_contract::PASARGUARD_CONTRACT_VERSION,
+        },
+        "paths": {},
+    }))
+}

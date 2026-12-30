@@ -97,7 +97,7 @@ async fn pasarguard_token(app: &axum::Router, username: &str, password: &str) ->
     let (status, value) = raw(
         app,
         "POST",
-        "/api/admin/token",
+        "/pg/api/admin/token",
         None,
         Some("application/x-www-form-urlencoded"),
         form,
@@ -135,7 +135,7 @@ async fn native_action(
     request_json(
         app,
         "POST",
-        &format!("/api/v1/actions/{action_id}"),
+        &format!("__NATIVE_API_V1__/actions/{action_id}"),
         token,
         body,
     )
@@ -146,7 +146,15 @@ async fn group_ids_by_name(
     app: &axum::Router,
     token: &str,
 ) -> std::collections::BTreeMap<String, i64> {
-    let (status, groups) = raw(app, "GET", "/api/groups", Some(token), None, String::new()).await;
+    let (status, groups) = raw(
+        app,
+        "GET",
+        "/pg/api/groups",
+        Some(token),
+        None,
+        String::new(),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{groups}");
     groups["groups"]
         .as_array()
@@ -226,7 +234,7 @@ async fn pasarguard_token_admin_meta_groups_and_roles(pool: sqlx::PgPool) {
     let (status, token_value) = raw(
         &app,
         "POST",
-        "/api/admin/token",
+        "/pg/api/admin/token",
         None,
         Some("application/x-www-form-urlencoded"),
         form,
@@ -240,7 +248,7 @@ async fn pasarguard_token_admin_meta_groups_and_roles(pool: sqlx::PgPool) {
     let (status, wrong) = raw(
         &app,
         "POST",
-        "/api/admin/token",
+        "/pg/api/admin/token",
         None,
         Some("application/x-www-form-urlencoded"),
         format!("username=root&password={}", form_encode("wrong password")),
@@ -251,7 +259,7 @@ async fn pasarguard_token_admin_meta_groups_and_roles(pool: sqlx::PgPool) {
     let (status, missing) = raw(
         &app,
         "POST",
-        "/api/admin/token",
+        "/pg/api/admin/token",
         None,
         Some("application/x-www-form-urlencoded"),
         "username=root".to_owned(),
@@ -259,7 +267,19 @@ async fn pasarguard_token_admin_meta_groups_and_roles(pool: sqlx::PgPool) {
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{missing}");
 
-    let (status, admin) = raw(&app, "GET", "/api/admin", Some(token), None, String::new()).await;
+    let (status, openapi) = raw(&app, "GET", "/pg/openapi.json", None, None, String::new()).await;
+    assert_eq!(status, StatusCode::OK, "{openapi}");
+    assert_eq!(openapi["info"]["title"], "PasarGuard");
+
+    let (status, admin) = raw(
+        &app,
+        "GET",
+        "/pg/api/admin",
+        Some(token),
+        None,
+        String::new(),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{admin}");
     assert_eq!(admin["username"], "root");
     assert_eq!(admin["is_disabled"], false);
@@ -278,7 +298,7 @@ async fn pasarguard_token_admin_meta_groups_and_roles(pool: sqlx::PgPool) {
     let (status, api_admin) = raw_with_headers(
         &app,
         "GET",
-        "/api/admin",
+        "/pg/api/admin",
         &[("x-api-key", owner_token.clone())],
         String::new(),
     )
@@ -286,7 +306,15 @@ async fn pasarguard_token_admin_meta_groups_and_roles(pool: sqlx::PgPool) {
     assert_eq!(status, StatusCode::OK, "{api_admin}");
     assert_eq!(api_admin["username"], "root");
 
-    let (status, admins) = raw(&app, "GET", "/api/admins", Some(token), None, String::new()).await;
+    let (status, admins) = raw(
+        &app,
+        "GET",
+        "/pg/api/admins",
+        Some(token),
+        None,
+        String::new(),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{admins}");
     assert_eq!(admins["total"], 1);
     assert_eq!(admins["active"], 1);
@@ -296,7 +324,7 @@ async fn pasarguard_token_admin_meta_groups_and_roles(pool: sqlx::PgPool) {
     let (status, admins_simple) = raw(
         &app,
         "GET",
-        "/api/admins/simple",
+        "/pg/api/admins/simple",
         Some(token),
         None,
         String::new(),
@@ -308,7 +336,7 @@ async fn pasarguard_token_admin_meta_groups_and_roles(pool: sqlx::PgPool) {
     let (status, roles) = raw(
         &app,
         "GET",
-        "/api/admin-roles",
+        "/pg/api/admin-roles",
         Some(token),
         None,
         String::new(),
@@ -331,7 +359,7 @@ async fn pasarguard_token_admin_meta_groups_and_roles(pool: sqlx::PgPool) {
     let (status, roles_simple) = raw(
         &app,
         "GET",
-        "/api/admin-roles/simple",
+        "/pg/api/admin-roles/simple",
         Some(token),
         None,
         String::new(),
@@ -343,7 +371,7 @@ async fn pasarguard_token_admin_meta_groups_and_roles(pool: sqlx::PgPool) {
     let (status, role) = raw(
         &app,
         "GET",
-        "/api/admin-role/2",
+        "/pg/api/admin-role/2",
         Some(token),
         None,
         String::new(),
@@ -354,7 +382,7 @@ async fn pasarguard_token_admin_meta_groups_and_roles(pool: sqlx::PgPool) {
     let (status, missing_role) = raw(
         &app,
         "GET",
-        "/api/admin-role/99",
+        "/pg/api/admin-role/99",
         Some(token),
         None,
         String::new(),
@@ -362,7 +390,15 @@ async fn pasarguard_token_admin_meta_groups_and_roles(pool: sqlx::PgPool) {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{missing_role}");
 
-    let (status, system) = raw(&app, "GET", "/api/system", Some(token), None, String::new()).await;
+    let (status, system) = raw(
+        &app,
+        "GET",
+        "/pg/api/system",
+        Some(token),
+        None,
+        String::new(),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{system}");
     assert_eq!(system["version"], "5.6.0");
     for key in [
@@ -387,7 +423,7 @@ async fn pasarguard_token_admin_meta_groups_and_roles(pool: sqlx::PgPool) {
     let (status, users_stats) = raw(
         &app,
         "GET",
-        "/api/system/users",
+        "/pg/api/system/users",
         Some(token),
         None,
         String::new(),
@@ -398,7 +434,7 @@ async fn pasarguard_token_admin_meta_groups_and_roles(pool: sqlx::PgPool) {
     let (status, resources) = raw(
         &app,
         "GET",
-        "/api/system/resources",
+        "/pg/api/system/resources",
         Some(token),
         None,
         String::new(),
@@ -410,7 +446,7 @@ async fn pasarguard_token_admin_meta_groups_and_roles(pool: sqlx::PgPool) {
     let (status, inbounds) = raw(
         &app,
         "GET",
-        "/api/inbounds",
+        "/pg/api/inbounds",
         Some(token),
         None,
         String::new(),
@@ -421,7 +457,7 @@ async fn pasarguard_token_admin_meta_groups_and_roles(pool: sqlx::PgPool) {
     let (status, details) = raw(
         &app,
         "GET",
-        "/api/inbounds/details",
+        "/pg/api/inbounds/details",
         Some(token),
         None,
         String::new(),
@@ -449,7 +485,15 @@ async fn pasarguard_token_admin_meta_groups_and_roles(pool: sqlx::PgPool) {
         false,
     )
     .await;
-    let (status, groups) = raw(&app, "GET", "/api/groups", Some(token), None, String::new()).await;
+    let (status, groups) = raw(
+        &app,
+        "GET",
+        "/pg/api/groups",
+        Some(token),
+        None,
+        String::new(),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{groups}");
     assert_eq!(groups["total"], 2);
     let first = &groups["groups"][0];
@@ -465,7 +509,7 @@ async fn pasarguard_token_admin_meta_groups_and_roles(pool: sqlx::PgPool) {
     let (status, simple) = raw(
         &app,
         "GET",
-        "/api/groups/simple",
+        "/pg/api/groups/simple",
         Some(token),
         None,
         String::new(),
@@ -477,7 +521,7 @@ async fn pasarguard_token_admin_meta_groups_and_roles(pool: sqlx::PgPool) {
     let (status, group) = raw(
         &app,
         "GET",
-        &format!("/api/group/{second_group_id}"),
+        &format!("/pg/api/group/{second_group_id}"),
         Some(token),
         None,
         String::new(),
@@ -490,8 +534,15 @@ async fn pasarguard_token_admin_meta_groups_and_roles(pool: sqlx::PgPool) {
 }
 
 async fn assert_removed_marzban_routes(app: &axum::Router, token: &str) {
-    let (status, old_core) = raw(app, "GET", "/api/core", Some(token), None, String::new()).await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{old_core}");
+    for path in [
+        "/api/core",
+        "/api/user/alice/set-owner?admin_username=root",
+        "/pg/api/core",
+        "/pg/api/user/alice/set-owner?admin_username=root",
+    ] {
+        let (status, body) = raw(app, "GET", path, Some(token), None, String::new()).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {body}");
+    }
     let (status, old_route) = request_json(
         app,
         "PUT",
@@ -544,7 +595,7 @@ async fn pasarguard_user_lifecycle_quota_groups_and_revoke(pool: sqlx::PgPool) {
     let (status, created) = request_json(
         &app,
         "POST",
-        "/api/user",
+        "/pg/api/user",
         &token,
         json!({
             "username": "alice_1",
@@ -589,7 +640,7 @@ async fn pasarguard_user_lifecycle_quota_groups_and_revoke(pool: sqlx::PgPool) {
     let (status, duplicate) = request_json(
         &app,
         "POST",
-        "/api/user",
+        "/pg/api/user",
         &token,
         json!({ "username": "alice_1", "proxy_settings": {} }),
     )
@@ -601,7 +652,7 @@ async fn pasarguard_user_lifecycle_quota_groups_and_revoke(pool: sqlx::PgPool) {
         let (status, invalid) = request_json(
             &app,
             "POST",
-            "/api/user",
+            "/pg/api/user",
             &token,
             json!({ "username": bad_name, "proxy_settings": {} }),
         )
@@ -611,7 +662,7 @@ async fn pasarguard_user_lifecycle_quota_groups_and_revoke(pool: sqlx::PgPool) {
     let (status, multi) = request_json(
         &app,
         "POST",
-        "/api/user",
+        "/pg/api/user",
         &token,
         json!({
             "username": "multi_group_user",
@@ -630,7 +681,7 @@ async fn pasarguard_user_lifecycle_quota_groups_and_revoke(pool: sqlx::PgPool) {
     let (status, unknown) = request_json(
         &app,
         "POST",
-        "/api/user",
+        "/pg/api/user",
         &token,
         json!({
             "username": "unknown_group_user",
@@ -649,7 +700,7 @@ async fn pasarguard_user_lifecycle_quota_groups_and_revoke(pool: sqlx::PgPool) {
     let (status, disabled) = request_json(
         &app,
         "POST",
-        "/api/user",
+        "/pg/api/user",
         &token,
         json!({
             "username": "disabled_group_user",
@@ -688,7 +739,7 @@ async fn pasarguard_user_lifecycle_quota_groups_and_revoke(pool: sqlx::PgPool) {
     let (status, moved) = request_json(
         &app,
         "PUT",
-        &format!("/api/user/by-id/{subscription_id}/set_owner?admin_username=reseller"),
+        &format!("/pg/api/user/by-id/{subscription_id}/set_owner?admin_username=reseller"),
         &token,
         json!({}),
     )
@@ -704,7 +755,7 @@ async fn pasarguard_user_lifecycle_quota_groups_and_revoke(pool: sqlx::PgPool) {
     let (status, revoked) = request_json(
         &app,
         "POST",
-        &format!("/api/user/by-id/{subscription_id}/revoke_sub"),
+        &format!("/pg/api/user/by-id/{subscription_id}/revoke_sub"),
         &token,
         json!({}),
     )
@@ -719,7 +770,7 @@ async fn pasarguard_user_lifecycle_quota_groups_and_revoke(pool: sqlx::PgPool) {
     let (status, list) = raw(
         &app,
         "GET",
-        "/api/users?search=ali&status=active&sort=-username",
+        "/pg/api/users?search=ali&status=active&sort=-username",
         Some(&token),
         None,
         String::new(),
@@ -731,7 +782,7 @@ async fn pasarguard_user_lifecycle_quota_groups_and_revoke(pool: sqlx::PgPool) {
     let (status, simple) = raw(
         &app,
         "GET",
-        "/api/users/simple?search=ali",
+        "/pg/api/users/simple?search=ali",
         Some(&token),
         None,
         String::new(),
@@ -742,7 +793,7 @@ async fn pasarguard_user_lifecycle_quota_groups_and_revoke(pool: sqlx::PgPool) {
     let (status, bad_sort) = raw(
         &app,
         "GET",
-        "/api/users?sort=bad_field",
+        "/pg/api/users?sort=bad_field",
         Some(&token),
         None,
         String::new(),
@@ -753,7 +804,7 @@ async fn pasarguard_user_lifecycle_quota_groups_and_revoke(pool: sqlx::PgPool) {
     let (status, deleted) = raw(
         &app,
         "DELETE",
-        &format!("/api/user/by-id/{subscription_id}"),
+        &format!("/pg/api/user/by-id/{subscription_id}"),
         Some(&token),
         None,
         String::new(),
@@ -764,7 +815,7 @@ async fn pasarguard_user_lifecycle_quota_groups_and_revoke(pool: sqlx::PgPool) {
     let (status, missing) = raw(
         &app,
         "GET",
-        "/api/user/alice_1",
+        "/pg/api/user/alice_1",
         Some(&token),
         None,
         String::new(),
@@ -799,7 +850,7 @@ async fn exercise_lifecycle_user_update_and_quota(
     let (status, fetched) = raw(
         app,
         "GET",
-        &format!("/api/user/by-id/{subscription_id}"),
+        &format!("/pg/api/user/by-id/{subscription_id}"),
         Some(token),
         None,
         String::new(),
@@ -813,7 +864,7 @@ async fn exercise_lifecycle_user_update_and_quota(
     let (status, updated) = request_json(
         app,
         "PUT",
-        &format!("/api/user/by-id/{subscription_id}"),
+        &format!("/pg/api/user/by-id/{subscription_id}"),
         token,
         json!({
             "data_limit": 2000,
@@ -854,7 +905,7 @@ async fn exercise_lifecycle_user_update_and_quota(
     let (status, used) = raw(
         app,
         "GET",
-        "/api/user/alice_1",
+        "/pg/api/user/alice_1",
         Some(token),
         None,
         String::new(),
@@ -867,7 +918,7 @@ async fn exercise_lifecycle_user_update_and_quota(
     let (status, limited) = request_json(
         app,
         "PUT",
-        "/api/user/alice_1",
+        "/pg/api/user/alice_1",
         token,
         json!({ "data_limit": 300 }),
     )
@@ -878,7 +929,7 @@ async fn exercise_lifecycle_user_update_and_quota(
     let (status, unlimited) = request_json(
         app,
         "PUT",
-        "/api/user/alice_1",
+        "/pg/api/user/alice_1",
         token,
         json!({ "data_limit": 0 }),
     )
@@ -890,7 +941,7 @@ async fn exercise_lifecycle_user_update_and_quota(
     let (status, disabled) = request_json(
         app,
         "PUT",
-        &format!("/api/user/by-id/{subscription_id}/disabled"),
+        &format!("/pg/api/user/by-id/{subscription_id}/disabled"),
         token,
         json!({ "disabled": true }),
     )
@@ -900,7 +951,7 @@ async fn exercise_lifecycle_user_update_and_quota(
     let (status, enabled) = request_json(
         app,
         "PUT",
-        &format!("/api/user/by-id/{subscription_id}/disabled"),
+        &format!("/pg/api/user/by-id/{subscription_id}/disabled"),
         token,
         json!({ "disabled": false }),
     )
@@ -911,7 +962,7 @@ async fn exercise_lifecycle_user_update_and_quota(
     let (status, reset) = request_json(
         app,
         "POST",
-        &format!("/api/user/by-id/{subscription_id}/reset"),
+        &format!("/pg/api/user/by-id/{subscription_id}/reset"),
         token,
         json!({}),
     )
@@ -923,7 +974,7 @@ async fn exercise_lifecycle_user_update_and_quota(
     let (status, usage) = raw(
         app,
         "GET",
-        &format!("/api/user/by-id/{subscription_id}/usage?period=hour"),
+        &format!("/pg/api/user/by-id/{subscription_id}/usage?period=hour"),
         Some(token),
         None,
         String::new(),
@@ -937,7 +988,7 @@ async fn exercise_lifecycle_user_update_and_quota(
     let (status, all_usage) = raw(
         app,
         "GET",
-        "/api/users/usage",
+        "/pg/api/users/usage",
         Some(token),
         None,
         String::new(),
@@ -948,7 +999,7 @@ async fn exercise_lifecycle_user_update_and_quota(
     let (status, next_plan) = request_json(
         app,
         "PUT",
-        &format!("/api/user/by-id/{subscription_id}"),
+        &format!("/pg/api/user/by-id/{subscription_id}"),
         token,
         json!({
             "next_plan": {
@@ -964,7 +1015,7 @@ async fn exercise_lifecycle_user_update_and_quota(
     let (status, activated) = request_json(
         app,
         "POST",
-        &format!("/api/user/by-id/{subscription_id}/active_next"),
+        &format!("/pg/api/user/by-id/{subscription_id}/active_next"),
         token,
         json!({}),
     )
@@ -1000,7 +1051,7 @@ async fn pasarguard_scope_admins_bulk_and_expired(pool: sqlx::PgPool) {
     let (status, reseller_admin) = raw(
         &app,
         "GET",
-        "/api/admin",
+        "/pg/api/admin",
         Some(&reseller_pg),
         None,
         String::new(),
@@ -1019,7 +1070,7 @@ async fn pasarguard_scope_admins_bulk_and_expired(pool: sqlx::PgPool) {
     let (status, owner_user) = request_json(
         &app,
         "POST",
-        "/api/user",
+        "/pg/api/user",
         &owner_pg,
         json!({"username": "owner_user", "proxy_settings": {}, "data_limit": 500}),
     )
@@ -1029,7 +1080,7 @@ async fn pasarguard_scope_admins_bulk_and_expired(pool: sqlx::PgPool) {
     let (status, reseller_user) = request_json(
         &app,
         "POST",
-        "/api/user",
+        "/pg/api/user",
         &reseller_pg,
         json!({"username": "reseller_user", "proxy_settings": {}, "data_limit": 500}),
     )
@@ -1039,7 +1090,7 @@ async fn pasarguard_scope_admins_bulk_and_expired(pool: sqlx::PgPool) {
     let (status, expired_user) = request_json(
         &app,
         "POST",
-        "/api/user",
+        "/pg/api/user",
         &owner_pg,
         json!({
             "username": "expired_user",
@@ -1053,7 +1104,7 @@ async fn pasarguard_scope_admins_bulk_and_expired(pool: sqlx::PgPool) {
     let (status, visible) = raw(
         &app,
         "GET",
-        "/api/users",
+        "/pg/api/users",
         Some(&reseller_pg),
         None,
         String::new(),
@@ -1065,7 +1116,7 @@ async fn pasarguard_scope_admins_bulk_and_expired(pool: sqlx::PgPool) {
     let (status, forbidden) = raw(
         &app,
         "GET",
-        "/api/user/owner_user",
+        "/pg/api/user/owner_user",
         Some(&reseller_pg),
         None,
         String::new(),
@@ -1073,13 +1124,13 @@ async fn pasarguard_scope_admins_bulk_and_expired(pool: sqlx::PgPool) {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{forbidden}");
     let (status, reset_forbidden) =
-        request_json(&app, "POST", "/api/users/reset", &reseller_pg, json!({})).await;
+        request_json(&app, "POST", "/pg/api/users/reset", &reseller_pg, json!({})).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{reset_forbidden}");
 
     let (status, admins) = raw(
         &app,
         "GET",
-        "/api/admins",
+        "/pg/api/admins",
         Some(&owner_pg),
         None,
         String::new(),
@@ -1105,7 +1156,7 @@ async fn pasarguard_scope_admins_bulk_and_expired(pool: sqlx::PgPool) {
     let (status, filtered) = raw(
         &app,
         "GET",
-        "/api/users?admin=reseller",
+        "/pg/api/users?admin=reseller",
         Some(&owner_pg),
         None,
         String::new(),
@@ -1117,7 +1168,7 @@ async fn pasarguard_scope_admins_bulk_and_expired(pool: sqlx::PgPool) {
     let (status, expired) = raw(
         &app,
         "GET",
-        "/api/users?status=expired",
+        "/pg/api/users?status=expired",
         Some(&owner_pg),
         None,
         String::new(),
@@ -1129,7 +1180,7 @@ async fn pasarguard_scope_admins_bulk_and_expired(pool: sqlx::PgPool) {
     let (status, no_limit) = raw(
         &app,
         "GET",
-        "/api/users?no_data_limit=true",
+        "/pg/api/users?no_data_limit=true",
         Some(&owner_pg),
         None,
         String::new(),
@@ -1141,7 +1192,7 @@ async fn pasarguard_scope_admins_bulk_and_expired(pool: sqlx::PgPool) {
     let (status, disabled) = request_json(
         &app,
         "POST",
-        "/api/users/bulk/disable",
+        "/pg/api/users/bulk/disable",
         &owner_pg,
         json!({"ids": [owner_user_id, reseller_user_id]}),
     )
@@ -1151,7 +1202,7 @@ async fn pasarguard_scope_admins_bulk_and_expired(pool: sqlx::PgPool) {
     let (status, disabled_list) = raw(
         &app,
         "GET",
-        "/api/users?status=disabled&sort=username",
+        "/pg/api/users?status=disabled&sort=username",
         Some(&owner_pg),
         None,
         String::new(),
@@ -1162,7 +1213,7 @@ async fn pasarguard_scope_admins_bulk_and_expired(pool: sqlx::PgPool) {
     let (status, enabled) = request_json(
         &app,
         "POST",
-        "/api/users/bulk/enable",
+        "/pg/api/users/bulk/enable",
         &owner_pg,
         json!({"ids": [owner_user_id, reseller_user_id]}),
     )
@@ -1172,7 +1223,7 @@ async fn pasarguard_scope_admins_bulk_and_expired(pool: sqlx::PgPool) {
     let (status, reset) = request_json(
         &app,
         "POST",
-        "/api/users/bulk/reset",
+        "/pg/api/users/bulk/reset",
         &owner_pg,
         json!({"ids": [owner_user_id, reseller_user_id]}),
     )
@@ -1181,7 +1232,7 @@ async fn pasarguard_scope_admins_bulk_and_expired(pool: sqlx::PgPool) {
     let (status, moved) = request_json(
         &app,
         "PUT",
-        "/api/users/bulk/set_owner",
+        "/pg/api/users/bulk/set_owner",
         &owner_pg,
         json!({"ids": [owner_user_id], "admin_username": "reseller"}),
     )
@@ -1191,7 +1242,7 @@ async fn pasarguard_scope_admins_bulk_and_expired(pool: sqlx::PgPool) {
     let (status, revoked) = request_json(
         &app,
         "POST",
-        "/api/users/bulk/revoke_sub",
+        "/pg/api/users/bulk/revoke_sub",
         &owner_pg,
         json!({"ids": [owner_user_id, reseller_user_id]}),
     )
@@ -1202,7 +1253,7 @@ async fn pasarguard_scope_admins_bulk_and_expired(pool: sqlx::PgPool) {
     let (status, expired_list) = raw(
         &app,
         "GET",
-        "/api/users/expired?target=expired&expired_before=2030-01-01T00:00:00Z",
+        "/pg/api/users/expired?target=expired&expired_before=2030-01-01T00:00:00Z",
         Some(&owner_pg),
         None,
         String::new(),
@@ -1213,7 +1264,7 @@ async fn pasarguard_scope_admins_bulk_and_expired(pool: sqlx::PgPool) {
     let (status, deleted) = raw(
         &app,
         "DELETE",
-        "/api/users/expired?target=expired&expired_before=2030-01-01T00:00:00Z",
+        "/pg/api/users/expired?target=expired&expired_before=2030-01-01T00:00:00Z",
         Some(&owner_pg),
         None,
         String::new(),
@@ -1225,7 +1276,7 @@ async fn pasarguard_scope_admins_bulk_and_expired(pool: sqlx::PgPool) {
     let (status, missing) = raw(
         &app,
         "GET",
-        "/api/user/expired_user",
+        "/pg/api/user/expired_user",
         Some(&owner_pg),
         None,
         String::new(),
@@ -1236,7 +1287,7 @@ async fn pasarguard_scope_admins_bulk_and_expired(pool: sqlx::PgPool) {
     let (status, bulk_deleted) = request_json(
         &app,
         "POST",
-        "/api/users/bulk/delete",
+        "/pg/api/users/bulk/delete",
         &owner_pg,
         json!({"ids": [owner_user_id]}),
     )
@@ -1269,7 +1320,7 @@ async fn pasarguard_subscription_links_and_update_history(pool: sqlx::PgPool) {
     let (status, created) = request_json(
         &app,
         "POST",
-        "/api/user",
+        "/pg/api/user",
         &token,
         json!({
             "username": "link_user",
@@ -1295,7 +1346,7 @@ async fn pasarguard_subscription_links_and_update_history(pool: sqlx::PgPool) {
     let (status, updates) = raw(
         &app,
         "GET",
-        &format!("/api/user/by-id/{user_id}/sub_update?offset=0&limit=1"),
+        &format!("/pg/api/user/by-id/{user_id}/sub_update?offset=0&limit=1"),
         Some(&token),
         None,
         String::new(),
@@ -1313,7 +1364,7 @@ async fn pasarguard_subscription_links_and_update_history(pool: sqlx::PgPool) {
 
     let (status, by_id_links) = raw_text(
         &app,
-        &format!("/api/user/{user_id}/subscription/links"),
+        &format!("/pg/api/user/{user_id}/subscription/links"),
         &[("authorization", format!("Bearer {token}"))],
     )
     .await;
@@ -1321,7 +1372,7 @@ async fn pasarguard_subscription_links_and_update_history(pool: sqlx::PgPool) {
     assert!(by_id_links.contains("wireguard://"), "{by_id_links}");
     let (status, xray_body) = raw_text(
         &app,
-        &format!("/api/user/{user_id}/subscription/xray"),
+        &format!("/pg/api/user/{user_id}/subscription/xray"),
         &[("authorization", format!("Bearer {token}"))],
     )
     .await;
@@ -1340,7 +1391,7 @@ async fn pasarguard_subscription_links_and_update_history(pool: sqlx::PgPool) {
     let (status, hwids) = raw(
         &app,
         "GET",
-        &format!("/api/user/{user_id}/hwids"),
+        &format!("/pg/api/user/{user_id}/hwids"),
         Some(&token),
         None,
         String::new(),
@@ -1351,7 +1402,7 @@ async fn pasarguard_subscription_links_and_update_history(pool: sqlx::PgPool) {
     let (status, hwids_reset) = request_json(
         &app,
         "POST",
-        &format!("/api/user/{user_id}/hwids/reset"),
+        &format!("/pg/api/user/{user_id}/hwids/reset"),
         &token,
         json!({}),
     )

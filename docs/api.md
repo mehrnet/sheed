@@ -998,49 +998,57 @@ library for embedding the same API and control actor.
 
 ---
 
-## PasarGuard v5.6.0 compatibility facade
+## Compatibility facades
 
-The panel exposes a frozen subset of the PasarGuard 5.6.0 HTTP API used by
-current seller bots (Mirza PasarGuard mode, PasarguardBot, Faoxima, and
-PGClockBot). The normative contract snapshot is
-[`pasarguard-compat-contract.json`](pasarguard-compat-contract.json) with its
-hash pinned in [`pasarguard-compat.md`](pasarguard-compat.md). The older Marzban
-0.8.4 paths and response shapes have been removed.
+The native sheed API always lives under `/api/v1/*`. Two frozen compatibility
+layers are mounted by default on the same listener and share one user mapping,
+so sellers only change the bot's panel URL to add `/mb` or `/pg`; subscriptions
+continue to use the domain root `/sub/<token>` base.
 
-* `POST /api/admin/token` takes `application/x-www-form-urlencoded` `username`
-  and `password` (plus optional `totp_code`) and returns
-  `{"access_token": "...", "token_type": "bearer"}`. The token is a normal
-  sheed panel bearer token and also works on `/api/v1/*`. Other facade endpoints
-  accept either that bearer token or an existing sheed API key via `X-Api-Key`
-  (or `Authorization: ApiKey`).
-* Users are mapped one-to-one to fixed-billing subscriptions through
-  `pasarguard_users` (migrations `0062_marzban_compat.sql` and
-  `0063_pasarguard_compat.sql`). The subscription ID is the PasarGuard numeric
-  user `id`; `data_limit` and `expire` map to quota `#0` and update it in place
-  while preserving used bytes. Responses carry PasarGuard `proxy_settings`,
-  `group_ids`, timestamps, statuses, `subscription_url`, and `admin` fields.
-* Supported user endpoints cover create/get/list/simple-list/modify/delete by
-  username and numeric ID, disabled toggle, reset usage, revoke subscription,
-  active-next, set-owner, usage, sub-update history, per-user subscription
-  rendering, HWID read/reset stubs, expired-user cleanup, and bulk actions.
-* `GET /api/groups` maps each sheed Access Group to a stable numeric PasarGuard
-  group ID. User `group_ids` must select at most one enabled group; it is then
-  assigned to the subscription's single Access Group with credentials/routes
-  reconciled. Unknown/disabled groups return `422`; multiple groups return
-  `409`. `GET /api/inbounds` returns sheed inbound IDs as `list[str]`.
-* `GET /api/user/.../sub_update` reports recent subscription fetches (user
-  agent, IP, HWID). Public `/sub/<token>/links` returns plain newline-separated
-  share links for seller bots; `/xray`, `/links_base64`, `/wireguard`,
-  `/openvpn`, and `/link` mirror supported native formats. `subscription_url`
-  remains the native sheed `/sub/<token>` URL.
-* Errors use `{"detail": "..."}` with PasarGuard-style status codes.
-* Admin roles are read-only built-ins mapped from sheed scopes (`owner`,
-  `administrator`, `operator`); admin writes, per-admin quotas/limits, custom
-  roles, user templates, group mutations, nodes, hosts, cores, settings, and
-  API-key management are outside this frozen contract. Disabled/on-hold status
-  is stored and returned but not yet projected into node enforcement; calendar
-  reset strategies are not scheduled. See
-  [`pasarguard-compat.md`](pasarguard-compat.md) for limits and mappings.
+* Marzban v0.8.4 facade: `https://<panel>/mb` -> endpoints under `/mb/api/...`;
+  normative contract [`marzban-compat-contract.json`](marzban-compat-contract.json),
+  docs [`marzban-compat.md`](marzban-compat.md).
+* PasarGuard v5.6.0 facade: `https://<panel>/pg` -> endpoints under
+  `/pg/api/...`; normative contract
+  [`pasarguard-compat-contract.json`](pasarguard-compat-contract.json), docs
+  [`pasarguard-compat.md`](pasarguard-compat.md), plus `GET /pg/openapi.json`
+  for base-path discovery. The old root `/api/...` compatibility paths are
+  removed.
+
+Both facades map one username to one fixed-billing sheed subscription through
+the shared `pasarguard_users` mapping (migrations `0062_marzban_compat.sql`,
+`0063_pasarguard_compat.sql`, and `0064_dual_compat_prefixes.sql`), so a user
+created through `/mb` is visible through `/pg` and vice versa. Both map quota
+`#0` in place while preserving used bytes, return absolute
+`https://<panel>/sub/<token>` subscription URLs, and keep access governed by
+the subscription's single sheed Access Group.
+
+* `POST /mb/api/admin/token` and `POST /pg/api/admin/token` accept
+  `application/x-www-form-urlencoded` `username` and `password` (plus optional
+  `totp_code`) and return `{"access_token": "...", "token_type": "bearer"}`;
+  tokens work on `/api/v1/*` and both facades. The PasarGuard facade also
+  accepts an existing sheed API key via `X-Api-Key` (or `Authorization: ApiKey`).
+* Marzban `inbounds` tags select the subscription's Access Group, and
+  `GET /mb/api/inbounds` exposes enabled sheed Access Groups as synthetic
+  inbounds. PasarGuard exposes stable numeric group IDs via `GET /pg/api/groups`
+  and accepts at most one enabled group per user.
+* PasarGuard user endpoints cover create/get/list/simple-list/modify/delete by
+  username and numeric ID, disabled toggle, reset, revoke, active-next,
+  set-owner, usage, sub-update history, per-user subscription rendering, HWID
+  stubs, expired cleanup, and bulk actions. Marzban covers user CRUD, reset,
+  revoke, active-next, set-owner, usage, expired cleanup, and read-only
+  system/inbounds/core metadata.
+* Public `/sub/<token>/links` returns plain newline-separated share links;
+  `/xray`, `/links_base64`, `/wireguard`, `/openvpn`, and `/link` mirror
+  supported native formats. `subscription_url` is always generated from the
+  domain's `public_url` root, never `/mb` or `/pg`.
+* Compatibility errors use `{"detail": "..."}` with each facade's status
+  codes. Admin writes, per-admin limits, custom roles, user templates, group
+  mutations, nodes, hosts, cores, settings, and API-key management are outside
+  these frozen contracts; disabled/on-hold status is stored and returned but
+  not yet projected into node enforcement, and calendar resets are not
+  scheduled. See the individual compatibility documents for limits and
+  mappings.
 
 ## Public subscription endpoint
 

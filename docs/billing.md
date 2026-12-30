@@ -450,7 +450,8 @@ The test suite enforces these:
 | Quota spill and conservation | `src/state.rs`, `tests/consumption.rs`, `tests/properties.rs` |
 | Burn | `src/state.rs`, `tests/selection.rs` |
 | Fixed billing mode / quota #0 mutation | `src/billing/state.rs`, `tests/store.rs`, `tests/panel_fixed_billing.rs` |
-| Frozen PasarGuard v5.6.0 compatibility facade | `src/panel/api/pasarguard`, `tests/pasarguard_compat.rs`, `tests/pasarguard_compat_contract.rs` |
+| Frozen Marzban v0.8.4 compatibility facade (`/mb`) | `src/panel/api/marzban`, `tests/marzban_compat.rs`, `tests/marzban_compat_contract.rs` |
+| Frozen PasarGuard v5.6.0 compatibility facade (`/pg`) | `src/panel/api/pasarguard`, `tests/pasarguard_compat.rs`, `tests/pasarguard_compat_contract.rs` |
 | Redemption/replay/concurrency | `src/redemption.rs`, `tests/redemption_flow.rs`, `tests/properties.rs` |
 | Throttle tiers | `src/throttle.rs`, `tests/soft_accounting.rs` |
 | Soft multi-node accounting | `src/node.rs`, `tests/soft_accounting.rs` |

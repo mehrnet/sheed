@@ -134,6 +134,7 @@ pub fn documented_endpoints() -> Vec<(&'static str, &'static str, &'static str, 
     ENDPOINTS
         .iter()
         .copied()
+        .chain(crate::panel::marzban_contract::ENDPOINTS.iter().copied())
         .chain(crate::panel::pasarguard_contract::ENDPOINTS.iter().copied())
         .collect()
 }

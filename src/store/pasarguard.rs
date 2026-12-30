@@ -16,6 +16,8 @@ pub struct NewPasarguardUser {
     pub data_limit_reset_strategy: String,
     pub note: Option<String>,
     pub proxy_settings: Value,
+    /// Per-protocol Marzban inbound tag lists stored for the /mb facade.
+    pub marzban_inbounds: Option<Value>,
     pub on_hold_timeout: Option<u64>,
     pub on_hold_expire_duration: Option<u64>,
     pub next_plan: Option<Value>,
@@ -32,6 +34,8 @@ pub struct PasarguardUserRecord {
     pub data_limit_reset_strategy: String,
     pub note: Option<String>,
     pub proxy_settings: Value,
+    /// Per-protocol Marzban inbound tag lists stored for the /mb facade.
+    pub marzban_inbounds: Option<Value>,
     pub on_hold_timeout: Option<u64>,
     pub on_hold_expire_duration: Option<u64>,
     pub next_plan: Option<Value>,
@@ -54,6 +58,8 @@ pub struct PasarguardUserUpdate {
     pub data_limit_reset_strategy: String,
     pub note: Option<String>,
     pub proxy_settings: Value,
+    /// Per-protocol Marzban inbound tag lists stored for the /mb facade.
+    pub marzban_inbounds: Option<Value>,
     pub on_hold_timeout: Option<u64>,
     pub on_hold_expire_duration: Option<u64>,
     pub next_plan: Option<Value>,
@@ -92,7 +98,8 @@ macro_rules! pasarguard_user_select {
         concat!(
             "
     SELECT m.username, m.status, m.data_limit_reset_strategy, m.note, m.proxy_settings,
-           m.on_hold_timeout, m.on_hold_expire_duration, m.next_plan, m.auto_delete_in_days,
+           m.marzban_inbounds, m.on_hold_timeout, m.on_hold_expire_duration, m.next_plan,
+           m.auto_delete_in_days,
            m.hwid_limit, m.reset_used_traffic, m.created_at, m.updated_at,
            s.id, s.control_version, s.state, s.next_event_at, s.subscription_token,
            s.access_group_id, s.managed_by,
@@ -142,6 +149,7 @@ fn decode_pasarguard_user(row: &PgRow) -> Result<PasarguardUserRecord, StoreErro
         data_limit_reset_strategy: row.try_get("data_limit_reset_strategy")?,
         note: row.try_get("note")?,
         proxy_settings: row.try_get("proxy_settings")?,
+        marzban_inbounds: row.try_get("marzban_inbounds")?,
         on_hold_timeout: optional_u64(on_hold_timeout, "pasarguard on_hold_timeout out of range")?,
         on_hold_expire_duration: optional_u64(
             on_hold_expire_duration,
@@ -244,9 +252,10 @@ impl PgStore {
         sqlx::query(
             "INSERT INTO pasarguard_users
                 (username, subscription_id, status, data_limit_reset_strategy, note,
-                 proxy_settings, on_hold_timeout, on_hold_expire_duration, next_plan,
-                 auto_delete_in_days, hwid_limit, reset_used_traffic, created_at, updated_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 0, $12, $12)",
+                 proxy_settings, marzban_inbounds, on_hold_timeout, on_hold_expire_duration,
+                 next_plan, auto_delete_in_days, hwid_limit, reset_used_traffic, created_at,
+                 updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 0, $13, $13)",
         )
         .bind(&input.username)
         .bind(id_i64(subscription_id)?)
@@ -254,6 +263,7 @@ impl PgStore {
         .bind(&input.data_limit_reset_strategy)
         .bind(&input.note)
         .bind(&input.proxy_settings)
+        .bind(&input.marzban_inbounds)
         .bind(optional_i64(
             input.on_hold_timeout,
             "pasarguard on_hold_timeout out of range",
@@ -318,12 +328,13 @@ impl PgStore {
                  data_limit_reset_strategy = $3,
                  note = $4,
                  proxy_settings = $5,
-                 on_hold_timeout = $6,
-                 on_hold_expire_duration = $7,
-                 next_plan = $8,
-                 auto_delete_in_days = $9,
-                 hwid_limit = $10,
-                 updated_at = $11
+                 marzban_inbounds = $6,
+                 on_hold_timeout = $7,
+                 on_hold_expire_duration = $8,
+                 next_plan = $9,
+                 auto_delete_in_days = $10,
+                 hwid_limit = $11,
+                 updated_at = $12
              WHERE subscription_id = $1",
         )
         .bind(subscription_row_id)
@@ -331,6 +342,7 @@ impl PgStore {
         .bind(&update.data_limit_reset_strategy)
         .bind(&update.note)
         .bind(&update.proxy_settings)
+        .bind(&update.marzban_inbounds)
         .bind(optional_i64(
             update.on_hold_timeout,
             "pasarguard on_hold_timeout out of range",

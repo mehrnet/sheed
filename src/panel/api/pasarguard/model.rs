@@ -608,6 +608,7 @@ pub fn build_update(
             None => record.note.clone(),
         },
         proxy_settings,
+        marzban_inbounds: record.marzban_inbounds.clone(),
         on_hold_timeout: if activated_from_on_hold {
             None
         } else {

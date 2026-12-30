@@ -132,6 +132,7 @@ async fn set_status(
         data_limit_reset_strategy: record.data_limit_reset_strategy.clone(),
         note: record.note.clone(),
         proxy_settings: record.proxy_settings.clone(),
+        marzban_inbounds: record.marzban_inbounds.clone(),
         on_hold_timeout: if status == "active" {
             None
         } else {
@@ -170,6 +171,7 @@ async fn revoke_record(
         data_limit_reset_strategy: record.data_limit_reset_strategy.clone(),
         note: record.note.clone(),
         proxy_settings: model::revoke_proxy_settings(&record.proxy_settings),
+        marzban_inbounds: record.marzban_inbounds.clone(),
         on_hold_timeout: record.on_hold_timeout,
         on_hold_expire_duration: record.on_hold_expire_duration,
         next_plan: record.next_plan.clone(),
@@ -225,6 +227,7 @@ pub(crate) async fn create_user(
             data_limit_reset_strategy: parsed.data_limit_reset_strategy,
             note: parsed.note,
             proxy_settings: parsed.proxy_settings,
+            marzban_inbounds: None,
             on_hold_timeout: parsed.on_hold_timeout,
             on_hold_expire_duration: parsed.on_hold_expire_duration,
             next_plan: parsed.next_plan,
@@ -926,6 +929,7 @@ pub(crate) async fn activate_next_plan(
         data_limit_reset_strategy: reset.data_limit_reset_strategy.clone(),
         note: reset.note.clone(),
         proxy_settings: reset.proxy_settings.clone(),
+        marzban_inbounds: reset.marzban_inbounds.clone(),
         on_hold_timeout: None,
         on_hold_expire_duration: None,
         next_plan: None,
