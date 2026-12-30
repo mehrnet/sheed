@@ -7,7 +7,7 @@ import { LogModal } from "../components/LogModal";
 import { ResourceTable } from "../components/ActionPage";
 import { PageHeader } from "../components/PageHeader";
 import { logsHintDetails } from "../hints";
-import { navigate, path, readLogsRoute, logsPath, type LogsRoute } from "../router";
+import { isLogsRoute, navigate, path, readLogsRoute, logsPath, type LogsRoute } from "../router";
 import { copyText } from "../clipboard";
 import { dateTime, num, t, tOr } from "../i18n";
 
@@ -43,7 +43,7 @@ function dateSeconds(value: string): number | undefined {
   return Number.isFinite(time) ? Math.floor(time / 1000) : undefined;
 }
 
-export function Logs(props: { manifest: Manifest; refresh: number; active: boolean }) {
+export function Logs(props: { manifest: Manifest; refresh: number }) {
   const initialRoute = readLogsRoute();
   const [entries, setEntries] = createSignal<JournalEntry[]>([]);
   const [counts, setCounts] = createSignal<JournalCounts>({
@@ -216,7 +216,7 @@ export function Logs(props: { manifest: Manifest; refresh: number; active: boole
       setError(t("logs.invalidDate"));
       return Promise.resolve();
     }
-    navigate(logsPath(currentRoute()), true, false);
+    if (isLogsRoute()) navigate(logsPath(currentRoute()), true, false);
     return fetchPage(null, false);
   }
 
@@ -335,7 +335,6 @@ export function Logs(props: { manifest: Manifest; refresh: number; active: boole
     }
     void load();
     const timer = window.setInterval(() => {
-      if (!props.active) return;
       if (!paused() && !selected() && scope() === "hot") {
         void fetchPage(null, false, true);
       }
@@ -349,19 +348,6 @@ export function Logs(props: { manifest: Manifest; refresh: number; active: boole
       () => {
         // Server events (new journal rows) merge in place so the table is
         // never torn down; only fall back to a full load when it is empty.
-        if (!props.active) return;
-        if (scope() !== "hot" || paused() || selected()) return;
-        if (entries().length > 0) void fetchPage(null, false, true);
-        else void load();
-      },
-      { defer: true },
-    ),
-  );
-  createEffect(
-    on(
-      () => props.active,
-      (active) => {
-        if (!active) return;
         if (scope() !== "hot" || paused() || selected()) return;
         if (entries().length > 0) void fetchPage(null, false, true);
         else void load();
@@ -381,6 +367,7 @@ export function Logs(props: { manifest: Manifest; refresh: number; active: boole
     on(
       path,
       () => {
+        if (!isLogsRoute()) return;
         const route = readLogsRoute();
         const current = currentRoute();
         if (JSON.stringify(route) === JSON.stringify(current)) return;

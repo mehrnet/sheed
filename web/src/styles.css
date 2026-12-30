@@ -113,9 +113,8 @@ svg { flex: none; }
   position: sticky; top: 0; z-index: 30;
   display: flex; align-items: center; gap: 1.125rem;
   min-height: 4.125rem; padding: 0 1.375rem;
-  background: var(--header-bg);
+  background: var(--panel-solid);
   border-bottom: 0.0625rem solid var(--line-soft);
-  backdrop-filter: blur(1.125rem);
   transition: top 0.22s ease-out;
 }
 .brand {
@@ -160,9 +159,6 @@ svg { flex: none; }
 
 .app-main { flex: 1; padding: 1.625rem 1.375rem 2.5rem; }
 .page { width: min(73.75rem, 100%); margin: 0 auto; }
-/* Each visited route stays mounted and is only hidden while inactive, so
-   revisiting a tab is instant and never flashes its loading skeleton again. */
-.route-page[hidden] { display: none; }
 .stack { display: flex; flex-direction: column; gap: 1.125rem; }
 .stack-sm { display: flex; flex-direction: column; gap: 0.75rem; }
 
@@ -202,9 +198,8 @@ svg { flex: none; }
 .bottom-nav {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 40;
   display: none;
-  background: var(--nav-bg);
+  background: var(--panel-solid);
   border-top: 0.0625rem solid var(--line-soft);
-  backdrop-filter: blur(1.25rem);
   padding-bottom: env(safe-area-inset-bottom, 0);
 }
 .bottom-nav-inner {
@@ -657,7 +652,7 @@ tr.row-leave { animation: row-leave 0.18s ease-in forwards; pointer-events: none
 .auth-card {
   position: relative; z-index: 1; width: min(26.875rem, 100%);
   padding: 1.75rem; border: 0.0625rem solid var(--line); border-radius: 1.25rem;
-  background: var(--auth-card); box-shadow: var(--shadow); backdrop-filter: blur(1.25rem);
+  background: var(--panel-solid); box-shadow: var(--shadow);
 }
 .auth-card h1 { font-size: 1.625rem; margin: 1.125rem 0 0.25rem; }
 .auth-card > p { margin-bottom: 1.125rem; }
@@ -829,7 +824,7 @@ tr.row-leave { animation: row-leave 0.18s ease-in forwards; pointer-events: none
   position: absolute; right: 0; left: auto; top: calc(100% + 0.5625rem); z-index: 50;
   width: min(20rem, calc(100vw - 1.5rem)); padding: 0.5rem;
   border: 0.0625rem solid var(--line); border-radius: 0.9375rem; background: var(--panel-solid);
-  box-shadow: var(--shadow); backdrop-filter: blur(1.25rem);
+  box-shadow: var(--shadow);
 }
 .account-head { display: flex; align-items: center; gap: 0.625rem; padding: 0.5rem 0.5rem 0.75rem; }
 .account-head-copy { flex: 1; min-width: 0; }
@@ -1808,7 +1803,7 @@ body.modal-open .toast { bottom: auto; top: 1rem; }
   display: flex; flex-direction: column;
   width: min(26rem, calc(100vw - 1.5rem)); max-height: min(32rem, calc(100vh - 6rem));
   border: 0.0625rem solid var(--line); border-radius: 0.9375rem;
-  background: var(--panel-solid); box-shadow: var(--shadow); backdrop-filter: blur(1.25rem);
+  background: var(--panel-solid); box-shadow: var(--shadow);
   overflow: hidden;
 }
 .notification-dropdown-head, .notification-dropdown-foot {
