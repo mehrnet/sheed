@@ -778,9 +778,9 @@ fn render_catalog(out: &mut String, specs: &[ActionSpec]) {
             continue;
         }
         let category_anchor = anchor(&category);
-        let _ = write!(
+        let _ = writeln!(
             out,
-            "<section class=\"catalog-section anchor\" id=\"category-{}\"><div class=\"section-heading\"><h2>{}</h2><span class=\"count\">{} actions</span></div>\n",
+            "<section class=\"catalog-section anchor\" id=\"category-{}\"><div class=\"section-heading\"><h2>{}</h2><span class=\"count\">{} actions</span></div>",
             escape(&category_anchor),
             escape(&category_title(&category)),
             category_actions.len()
