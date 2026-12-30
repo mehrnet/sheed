@@ -290,14 +290,14 @@ test("navigation away from filtered users and logs stays on the destination", as
   await loginUi(page, "root", ownerPassword);
 
   await page.goto("/users/search/no-such-e2e-user");
-  await expect(page.getByRole("heading", { name: "Users" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Users", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "sheed home" }).click();
-  await expect(page.getByRole("heading", { name: "Overview" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Overview", exact: true })).toBeVisible();
   await expect(page).toHaveURL(/\/$/);
 
   await page.goto("/logs/scope/archive");
-  await expect(page.getByRole("heading", { name: "Logs" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Logs", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "sheed home" }).click();
-  await expect(page.getByRole("heading", { name: "Overview" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Overview", exact: true })).toBeVisible();
   await expect(page).toHaveURL(/\/$/);
 });
