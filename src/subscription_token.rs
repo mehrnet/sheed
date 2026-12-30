@@ -217,7 +217,7 @@ pub fn url(public_url: &str, token: &str) -> String {
 /// in which case the token is appended directly.
 pub fn url_for_upstream(upstream_url: &str, token: &str) -> String {
     let trimmed = upstream_url.trim_end_matches('/');
-    let authority_start = trimmed.find("://").map(|index| index + 2).unwrap_or(0);
+    let authority_start = trimmed.find("://").map(|index| index + 3).unwrap_or(0);
     let authority = &trimmed[authority_start..];
     if authority.contains('/') {
         url_from_base(trimmed, token)
