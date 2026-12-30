@@ -178,7 +178,6 @@ const DOCS_CSS: &str = r##"
   --danger: #c0354a;
   --danger-soft: rgba(192, 53, 74, 0.1);
   --shadow: 0 1.25rem 3.5rem rgba(23, 22, 42, 0.1);
-  --sidebar: color-mix(in srgb, var(--panel) 88%, transparent);
   --font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
@@ -207,7 +206,6 @@ const DOCS_CSS: &str = r##"
     --danger: #fb7185;
     --danger-soft: rgba(251, 113, 133, 0.12);
     --shadow: 0 1.5rem 4rem rgba(0, 0, 0, 0.45);
-    --sidebar: rgba(16, 20, 30, 0.94);
   }
 }
 * { box-sizing: border-box; }
@@ -282,7 +280,8 @@ li { margin: 0.35rem 0; }
 }
 .skip-link:focus { top: 0.75rem; }
 .app-shell { display: grid; grid-template-columns: 17.5rem minmax(0, 1fr); min-height: 100vh; }
-.sidebar { background: var(--sidebar); backdrop-filter: blur(1.1rem); z-index: 30; }
+.doc-templates { display: none; }
+.sidebar { background: var(--panel); z-index: 30; }
 .left-sidebar {
   position: sticky; top: 0; height: 100vh; min-height: 0;
   display: flex; flex-direction: column; overflow: hidden;
@@ -301,7 +300,7 @@ li { margin: 0.35rem 0; }
   padding: 0.85rem 0.9rem 1rem; border-top: 1px solid var(--line); background: var(--panel);
 }
 .brand { display: inline-flex; align-items: center; gap: 0.7rem; color: var(--text); padding: 0.25rem; }
-.brand-svg { width: 2.35rem; height: 2.35rem; display: block; flex: none; filter: drop-shadow(0 0.35rem 0.7rem rgba(79, 70, 229, 0.25)); }
+.brand-svg { width: 2.35rem; height: 2.35rem; display: block; flex: none; }
 .brand-copy { display: flex; flex-direction: column; line-height: 1.15; }
 .brand-copy strong { font-size: 1rem; letter-spacing: 0.04em; }
 .brand-copy small { color: var(--muted); font-size: 0.7rem; letter-spacing: 0.08em; text-transform: uppercase; }
@@ -332,8 +331,7 @@ li { margin: 0.35rem 0; }
   display: flex; align-items: center; gap: 0.75rem;
   min-height: 3.7rem; padding: 0.55rem clamp(1rem, 3vw, 2.5rem);
   border-bottom: 1px solid var(--line);
-  background: color-mix(in srgb, var(--bg) 86%, transparent);
-  backdrop-filter: blur(1.1rem);
+  background: var(--panel);
 }
 .topbar-title { font-weight: 700; letter-spacing: -0.01em; }
 .topbar-meta { color: var(--muted); font-size: 0.78rem; }
@@ -387,7 +385,7 @@ th { color: var(--faint); font-size: 0.66rem; font-weight: 750; letter-spacing: 
 .action-card {
   display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
   margin: 1rem 0; border: 1px solid var(--line); border-radius: 1.1rem;
-  overflow: hidden; background: var(--panel); box-shadow: 0 0.55rem 1.8rem rgba(23, 22, 42, 0.05);
+  overflow: hidden; background: var(--panel);
 }
 .action-main { min-width: 0; padding: 1.15rem 1.2rem; border-right: 1px solid var(--line); }
 .action-code { min-width: 0; padding: 1.05rem; background: color-mix(in srgb, var(--panel-2) 55%, var(--panel)); }
@@ -471,87 +469,15 @@ const DOCS_JS: &str = r##"
   const toggle = document.querySelector('[data-menu-toggle]');
   const close = document.querySelector('[data-menu-close]');
   const title = document.querySelector('[data-section-title]');
-  const setOpen = (open) => body.classList.toggle('sidebar-open', open);
-  const sections = [...document.querySelectorAll('[data-doc-section]')];
+  const view = document.getElementById('doc-view');
+  const templates = new Map(
+    [...document.querySelectorAll('template[data-doc-template]')].map((template) => [
+      template.dataset.docTemplate,
+      template,
+    ]),
+  );
   const links = [...document.querySelectorAll('.left-sidebar .side-link[href^="#"]')];
-  const showSection = (requested) => {
-    const requestedId = (requested || location.hash || '#overview').replace(/^#/, '');
-    const candidate = document.getElementById(requestedId);
-    const target = candidate && candidate.matches('[data-doc-section]') ? candidate : document.getElementById('overview');
-    if (!target) return;
-    sections.forEach((section) => {
-      const active = section === target;
-      section.hidden = !active;
-      section.classList.toggle('is-active', active);
-    });
-    let activeLabel = 'API documentation';
-    links.forEach((link) => {
-      const active = link.getAttribute('href') === `#${target.id}`;
-      link.classList.toggle('is-active', active);
-      if (active) {
-        link.setAttribute('aria-current', 'page');
-        activeLabel = link.dataset.title || link.textContent.trim();
-      } else {
-        link.removeAttribute('aria-current');
-      }
-    });
-    if (title) title.textContent = activeLabel;
-    setOpen(false);
-    window.scrollTo({ top: 0, behavior: 'auto' });
-  };
-  const navigate = (href) => {
-    if (location.hash !== href) history.pushState(null, '', href);
-    showSection(href);
-  };
-  links.forEach((link) => {
-    link.addEventListener('click', (event) => {
-      event.preventDefault();
-      navigate(link.getAttribute('href'));
-    });
-  });
-  const syncLocation = () => {
-    const id = location.hash.replace(/^#/, '');
-    const target = id ? document.getElementById(id) : null;
-    if (!target || target.matches('[data-doc-section]')) showSection(location.hash);
-  };
-  window.addEventListener('popstate', syncLocation);
-  window.addEventListener('hashchange', syncLocation);
-  toggle?.addEventListener('click', () => setOpen(!body.classList.contains('sidebar-open')));
-  close?.addEventListener('click', () => setOpen(false));
-  document.addEventListener('click', (event) => {
-    if (body.classList.contains('sidebar-open') && !event.target.closest('.left-sidebar') && !event.target.closest('[data-menu-toggle]')) setOpen(false);
-  });
-  document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') setOpen(false);
-  });
-  document.querySelectorAll('[data-tabs]').forEach((root) => {
-    const buttons = [...root.querySelectorAll('[data-tab]')];
-    const panels = [...root.querySelectorAll('[data-panel]')];
-    const select = (name) => {
-      buttons.forEach((button) => {
-        const active = button.dataset.tab === name;
-        button.setAttribute('aria-selected', active ? 'true' : 'false');
-        button.tabIndex = active ? 0 : -1;
-      });
-      panels.forEach((panel) => {
-        const active = panel.dataset.panel === name;
-        panel.hidden = !active;
-        panel.classList.toggle('is-active', active);
-      });
-    };
-    buttons.forEach((button) => {
-      button.addEventListener('click', () => select(button.dataset.tab));
-      button.addEventListener('keydown', (event) => {
-        if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-        event.preventDefault();
-        const index = buttons.indexOf(button);
-        const next = buttons[(index + (event.key === 'ArrowRight' ? 1 : buttons.length - 1)) % buttons.length];
-        next.focus();
-        select(next.dataset.tab);
-      });
-    });
-    select(buttons[0]?.dataset.tab ?? 'request');
-  });
+  const setOpen = (open) => body.classList.toggle('sidebar-open', open);
 
   const esc = (value) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   const highlight = (text, regex, classify) => {
@@ -580,16 +506,106 @@ const DOCS_JS: &str = r##"
     if (/^\[[A-Za-z0-9_.-]+\]/m.test(text) || /(^|\n)\s*[A-Za-z0-9_.-]+\s*=/.test(text)) return 'ini';
     return 'text';
   };
-  document.querySelectorAll('pre').forEach((pre) => {
-    const text = pre.textContent;
-    const language = detectLanguage(pre);
-    if (language === 'json') pre.innerHTML = highlightJson(text);
-    else if (language === 'shell') pre.innerHTML = highlightShell(text);
-    else if (language === 'ini') pre.innerHTML = highlightIni(text);
-    pre.dataset.lang = language;
-    pre.classList.add('highlighted');
-  });
+  const highlightView = (root) => {
+    root.querySelectorAll('pre').forEach((pre) => {
+      const text = pre.textContent;
+      const language = detectLanguage(pre);
+      if (language === 'json') pre.innerHTML = highlightJson(text);
+      else if (language === 'shell') pre.innerHTML = highlightShell(text);
+      else if (language === 'ini') pre.innerHTML = highlightIni(text);
+      pre.dataset.lang = language;
+      pre.classList.add('highlighted');
+    });
+  };
 
+  const bindTabs = (root) => {
+    root.querySelectorAll('[data-tabs]').forEach((tabRoot) => {
+      const buttons = [...tabRoot.querySelectorAll('[data-tab]')];
+      const panels = [...tabRoot.querySelectorAll('[data-panel]')];
+      const select = (name) => {
+        buttons.forEach((button) => {
+          const active = button.dataset.tab === name;
+          button.setAttribute('aria-selected', active ? 'true' : 'false');
+          button.tabIndex = active ? 0 : -1;
+        });
+        panels.forEach((panel) => {
+          const active = panel.dataset.panel === name;
+          panel.hidden = !active;
+          panel.classList.toggle('is-active', active);
+        });
+      };
+      buttons.forEach((button) => {
+        button.addEventListener('click', () => select(button.dataset.tab));
+        button.addEventListener('keydown', (event) => {
+          if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+          event.preventDefault();
+          const index = buttons.indexOf(button);
+          const next = buttons[(index + (event.key === 'ArrowRight' ? 1 : buttons.length - 1)) % buttons.length];
+          next.focus();
+          select(next.dataset.tab);
+        });
+      });
+      select(buttons[0]?.dataset.tab ?? 'request');
+    });
+  };
+
+  let renderedId = '';
+  const renderSection = (id) => {
+    const template = templates.get(id);
+    if (!view || !template) return false;
+    if (id === renderedId && view.firstChild) return true;
+    const fragment = template.content.cloneNode(true);
+    bindTabs(fragment);
+    highlightView(fragment);
+    view.replaceChildren(fragment);
+    renderedId = id;
+    return true;
+  };
+
+  const showSection = (requested) => {
+    const requestedId = (requested || location.hash || '#overview').replace(/^#/, '');
+    const targetId = templates.has(requestedId) ? requestedId : 'overview';
+    if (!renderSection(targetId)) return;
+    let activeLabel = 'API documentation';
+    links.forEach((link) => {
+      const active = link.getAttribute('href') === `#${targetId}`;
+      link.classList.toggle('is-active', active);
+      if (active) {
+        link.setAttribute('aria-current', 'page');
+        activeLabel = link.dataset.title || link.textContent.trim();
+      } else {
+        link.removeAttribute('aria-current');
+      }
+    });
+    if (title) title.textContent = activeLabel;
+    setOpen(false);
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  };
+
+  const navigate = (href) => {
+    if (location.hash !== href) history.pushState(null, '', href);
+    showSection(href);
+  };
+  links.forEach((link) => {
+    link.addEventListener('click', (event) => {
+      event.preventDefault();
+      navigate(link.getAttribute('href'));
+    });
+  });
+  const syncLocation = () => {
+    const id = location.hash.replace(/^#/, '');
+    if (!id || templates.has(id)) showSection(location.hash);
+  };
+  window.addEventListener('popstate', syncLocation);
+  window.addEventListener('hashchange', syncLocation);
+  toggle?.addEventListener('click', () => setOpen(!body.classList.contains('sidebar-open')));
+  close?.addEventListener('click', () => setOpen(false));
+  document.addEventListener('click', (event) => {
+    if (body.classList.contains('sidebar-open') && !event.target.closest('.left-sidebar') && !event.target.closest('[data-menu-toggle]')) setOpen(false);
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') setOpen(false);
+  });
   showSection(location.hash);
 })();
 "##;
@@ -624,7 +640,10 @@ pub fn render_html() -> String {
     );
     render_topbar(&mut out);
     out.push_str(
-        r##"<main class="content" id="main">
+        r##"<main class="content" id="main"><div id="doc-view"></div></main>
+</div>
+</div>
+<div class="doc-templates" hidden>
 "##,
     );
     render_hero(&mut out, &specs);
@@ -632,11 +651,6 @@ pub fn render_html() -> String {
     render_endpoints(&mut out);
     render_catalog(&mut out, &specs);
     render_errors(&mut out);
-    out.push_str(
-        r##"</main>
-</div>
-"##,
-    );
     out.push_str(
         r##"</div>
 <script>"##,
@@ -701,14 +715,14 @@ fn render_topbar(out: &mut String) {
 fn render_hero(out: &mut String, specs: &[ActionSpec]) {
     let _ = write!(
         out,
-        r##"<section class="hero anchor" id="overview" data-doc-section>
+        r##"<template data-doc-template="overview"><section class="hero anchor" id="overview" data-doc-section>
 <p class="eyebrow">sheed developer reference</p>
 <h1>Panel management API</h1>
 <p class="lede">One permission-aware action contract for subscriptions, quotas, nodes, inbounds, outbounds, accounts, logs, backups, and the panel itself. The manifest is the source of truth: the CLI and web UI render exactly what this page documents.</p>
 <div class="note"><strong>Base URL:</strong> <code>https://&lt;panel-host&gt;</code>. All action endpoints use bearer authentication and JSON bodies. Unknown fields are rejected; missing required fields return <code>400</code>.</div>
 <div class="hero-links"><a class="hero-link" href="/api/v1/docs">OpenAPI document</a></div>
 <div class="hero-stats"><span class="stat"><strong>{}</strong> actions</span><span class="stat"><strong>{}</strong> documented endpoints</span><span class="stat"><strong>/api/v1</strong> native API</span><span class="stat"><strong>/mb</strong> Marzban</span><span class="stat"><strong>/pg</strong> PasarGuard</span></div>
-</section>
+</section></template>
 "##,
         specs.len(),
         documented_endpoints().len()
@@ -717,7 +731,7 @@ fn render_hero(out: &mut String, specs: &[ActionSpec]) {
 
 fn render_guide_sections(out: &mut String) {
     out.push_str(
-        r##"<section class="guide-section doc-section" id="base-paths" data-doc-section>
+        r##"<template data-doc-template="base-paths"><section class="guide-section doc-section" id="base-paths" data-doc-section>
 <h2 class="anchor">Panel and subscription base paths</h2>
 <p class="section-lead">The panel base path and the subscription base path are independent settings:</p>
 <div class="table-wrap"><table><thead><tr><th>Concept</th><th>Setting</th><th>Example</th><th>Result</th></tr></thead><tbody>
@@ -728,9 +742,9 @@ fn render_guide_sections(out: &mut String) {
 public_url = "https://panel.example/panel"  # panel base path: /panel
 sub_base_path = "sub/"                     # -&gt; https://panel.example/sub/&lt;token&gt;</pre>
 <p class="small muted">Change <code>sub_base_path</code> (for example to <code>links/</code>) without moving the panel. The subscription base path is resolved against the origin of <code>public_url</code>, and all facades return absolute subscription URLs using it. The legacy <code>/sub/&lt;token&gt;</code> route remains accepted as an alias when a custom subscription base path is configured.</p>
-</section>
+</section></template>
 
-<section class="guide-section doc-section" id="auth" data-doc-section>
+<template data-doc-template="auth"><section class="guide-section doc-section" id="auth" data-doc-section>
 <h2 class="anchor">Authentication</h2>
 <div class="grid">
 <div class="card"><h3>1. Sign in</h3><p class="small muted">Exchange a panel username and password. The raw token is returned once.</p><pre>curl -sS https://panel.example/api/v1/auth/login \
@@ -741,9 +755,9 @@ sub_base_path = "sub/"                     # -&gt; https://panel.example/sub/&lt
   -H 'Authorization: Bearer &lt;token&gt;'</pre></div>
 </div>
 <p class="small muted">The first owner is created locally with <code>sheed-panel -C /srv/sheed/panel setup --username root</code>. There is no remote owner-creation endpoint.</p>
-</section>
+</section></template>
 
-<section class="guide-section doc-section" id="scopes" data-doc-section>
+<template data-doc-template="scopes"><section class="guide-section doc-section" id="scopes" data-doc-section>
 <h2 class="anchor">Owner and admin accounts</h2>
 <div class="table-wrap"><table><thead><tr><th>Account</th><th>Access</th></tr></thead><tbody>
 <tr><td><code>owner</code></td><td>Superuser with <code>*</code>. Exactly one owner exists.</td></tr>
@@ -772,9 +786,9 @@ sub_base_path = "sub/"                     # -&gt; https://panel.example/sub/&lt
 <tr><td><code>subscriptions.templates.write</code></td><td>Subscriptions</td><td>Manage page templates, admin-wide defaults, and per-user overrides.</td></tr>
 </tbody></table></div>
 <p class="small muted">Actions require every listed permission. The manifest hides actions the principal cannot execute. Subscription scopes can be <strong>all-data</strong> or <strong>own-data</strong>; own-data limits an admin or API key to subscriptions whose <code>managed_by</code> is that admin. A scoped admin can only grant scopes it already holds, and cannot modify the owner or a more-privileged admin.</p>
-</section>
+</section></template>
 
-<section class="guide-section doc-section" id="compatibility" data-doc-section>
+<template data-doc-template="compatibility"><section class="guide-section doc-section" id="compatibility" data-doc-section>
 <h2 class="anchor">Marzban and PasarGuard compatibility facades</h2>
 <p class="section-lead">sheed exposes one native API and two frozen compatibility projections over the same subscriptions and billing ledger. Compatibility facades are translation layers, not second panels: they do not keep separate users, quotas, or access data.</p>
 <div class="table-wrap"><table><thead><tr><th>Surface</th><th>Base prefix</th><th>Authentication and purpose</th></tr></thead><tbody>
@@ -800,9 +814,9 @@ sub_base_path = "sub/"                     # -&gt; https://panel.example/sub/&lt
 <li>Stored <code>disabled</code> and <code>on_hold</code> status is returned by both facades but is not yet projected into node traffic enforcement; calendar reset strategies are stored but not scheduled.</li>
 <li>Mutations that delete a subscription with voucher redemption history still follow the native <code>409</code> retention rule.</li>
 </ul>
-</section>
+</section></template>
 
-<section class="guide-section doc-section" id="page-templates" data-doc-section>
+<template data-doc-template="page-templates"><section class="guide-section doc-section" id="page-templates" data-doc-section>
 <h2 class="anchor">Subscription page templates</h2>
 <p>The public subscription URL serves the built-in SolidJS page unless an admin selects a custom template. The effective page is resolved as <strong>per-user override → admin-wide default → built-in page</strong>. Settings are merged in the same order, with per-user keys overriding default keys.</p>
 <ul>
@@ -815,14 +829,14 @@ sub_base_path = "sub/"                     # -&gt; https://panel.example/sub/&lt
 </ul>
 <pre>&lt;h1&gt;&#123;&#123; settings.title &#125;&#125;&lt;/h1&gt;
 &lt;p&gt;&#123;&#123; name &#125;&#125;&lt;/p&gt;</pre>
-</section>
+</section></template>
 "##,
     );
 }
 
 fn render_endpoints(out: &mut String) {
     out.push_str(
-        r##"<section class="guide-section doc-section" id="endpoints" data-doc-section>
+        r##"<template data-doc-template="endpoints"><section class="guide-section doc-section" id="endpoints" data-doc-section>
 <h2 class="anchor">HTTP endpoints</h2>
 <div class="table-wrap"><table><thead><tr><th>Method</th><th>Path</th><th>Auth</th><th>Purpose</th></tr></thead><tbody>
 "##,
@@ -840,7 +854,7 @@ fn render_endpoints(out: &mut String) {
     out.push_str(
         r##"</tbody></table></div>
 <p class="small muted">Action path: <code>POST /api/v1/actions/&lt;id&gt;</code>. A preview, when available, is <code>POST /api/v1/actions/&lt;id&gt;/preview</code>. Mutations accept an optional <code>Idempotency-Key</code> header.</p>
-</section>
+</section></template>
 "##,
     );
 }
@@ -857,7 +871,8 @@ fn render_catalog(out: &mut String, specs: &[ActionSpec]) {
         let category_anchor = anchor(&category);
         let _ = writeln!(
             out,
-            "<section class=\"catalog-section doc-section anchor\" id=\"category-{}\" data-doc-section><div class=\"section-heading\"><h2>{}</h2><span class=\"count\">{} actions</span></div>",
+            "<template data-doc-template=\"category-{}\"><section class=\"catalog-section doc-section anchor\" id=\"category-{}\" data-doc-section><div class=\"section-heading\"><h2>{}</h2><span class=\"count\">{} actions</span></div>",
+            escape(&category_anchor),
             escape(&category_anchor),
             escape(&category_title(&category)),
             category_actions.len()
@@ -865,18 +880,18 @@ fn render_catalog(out: &mut String, specs: &[ActionSpec]) {
         for action in category_actions {
             render_action(out, action);
         }
-        out.push_str("</section>\n");
+        out.push_str("</section></template>\n");
     }
 }
 
 fn render_errors(out: &mut String) {
     out.push_str(
-        r##"<section class="guide-section doc-section" id="errors" data-doc-section>
+        r##"<template data-doc-template="errors"><section class="guide-section doc-section" id="errors" data-doc-section>
 <h2 class="anchor">Errors and replay</h2>
 <div class="note"><strong>Status codes:</strong> <code>400</code> validation, <code>401</code> missing or invalid bearer token, <code>403</code> missing permission, <code>404</code> missing resource, <code>409</code> conflict, <code>429</code> too many concurrent actions, <code>503</code> detached control server.</div>
 <p>Mutating actions accept an <code>Idempotency-Key</code> header; a retry with the same key returns the cached result. Reusing a key for a different action returns <code>409</code>.</p>
 <pre>{ "error": { "code": "bad_request", "message": "human-readable explanation" } }</pre>
-</section>
+</section></template>
 "##,
     );
 }
@@ -1236,6 +1251,9 @@ mod tests {
         assert!(html.contains("https://github.com/mehrnet/sheed"));
         assert!(html.contains("OpenAPI document"));
         assert!(html.contains("data-doc-section"));
+        assert!(html.contains("data-doc-template=\"overview\""));
+        assert!(html.contains("data-doc-template=\"category-subscriptions\""));
+        assert!(html.contains("id=\"doc-view\""));
         assert!(html.contains("data-lang=\"shell\""));
         assert!(html.contains("data-lang=\"json\""));
         assert!(html.contains("data-tab=\"request\""));

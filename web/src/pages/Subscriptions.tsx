@@ -14,7 +14,7 @@ import { createActionState } from "../actionPage";
 import { SubscriptionModal } from "../components/SubscriptionModal";
 import { ErrorPanel, Loading, bytes, relative } from "../components/ui";
 import { PageHeader } from "../components/PageHeader";
-import { navigate, path, readUsersRoute, usersPath } from "../router";
+import { isUsersRoute, navigate, path, readUsersRoute, usersPath } from "../router";
 import { userTableHintDetails } from "../hints";
 import { num, t, tOr } from "../i18n";
 
@@ -168,7 +168,7 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
     if (items().length === 0 && !options.silent) setLoading(true);
     setError(null);
     setCursor(at);
-    if (selectedSubscription() === null) {
+    if (selectedSubscription() === null && isUsersRoute()) {
       navigate(usersPath({ query: query(), cursor: at }), true, false);
     }
     try {
@@ -231,6 +231,7 @@ export function Subscriptions(props: { refresh: number; manifest: Manifest }) {
     on(
       path,
       () => {
+        if (!isUsersRoute()) return;
         const route = readUsersRoute();
         if (route.editId !== null) {
           if (selectedSubscription() !== route.editId) setSelectedSubscription(route.editId);

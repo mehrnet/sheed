@@ -9,7 +9,7 @@ export function navigate(to: string, replace = false, scroll = true) {
   if (replace) window.history.replaceState(null, "", to);
   else window.history.pushState(null, "", to);
   setPath(to);
-  if (scroll) window.scrollTo({ top: 0, behavior: "smooth" });
+  if (scroll) window.scrollTo(0, 0);
 }
 
 export function initRouter() {
@@ -94,6 +94,19 @@ export function readUsersRoute(value = path()): UsersRoute {
     else if (key === "page") cursor = value || null;
   }
   return { query, cursor, editId: null };
+}
+
+export function isUsersRoute(value = path()): boolean {
+  return (
+    value === "/users" ||
+    value.startsWith("/users/") ||
+    value === "/subscriptions" ||
+    value.startsWith("/subscriptions/")
+  );
+}
+
+export function isLogsRoute(value = path()): boolean {
+  return value === "/logs" || value.startsWith("/logs/");
 }
 
 export function usersPath(options: {

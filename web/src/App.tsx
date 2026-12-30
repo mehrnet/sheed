@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, on, onCleanup, onMount, Show, Switch, Match } from "solid-js";
+import { createEffect, createSignal, Match, onCleanup, onMount, Show, Switch } from "solid-js";
 import { ApiError, errorMessage, fetchPrincipal, getToken, setToken, setupStatus } from "./api";
 import { initRouter, matchRoute, path } from "./router";
 import { RealtimeClient } from "./realtime";
@@ -50,8 +50,13 @@ export default function App() {
     setView("login");
   }
 
+  let refreshTimer: number | undefined;
   function acceptEvent() {
-    setRefreshTick((value) => value + 1);
+    if (refreshTimer !== undefined) return;
+    refreshTimer = window.setTimeout(() => {
+      refreshTimer = undefined;
+      setRefreshTick((value) => value + 1);
+    }, 150);
   }
 
   onMount(() => {
@@ -95,7 +100,13 @@ export default function App() {
       onAuthError: logout,
     });
     client.start();
-    onCleanup(() => client.stop());
+    onCleanup(() => {
+      client.stop();
+      if (refreshTimer !== undefined) {
+        window.clearTimeout(refreshTimer);
+        refreshTimer = undefined;
+      }
+    });
   });
 
   const route = () => matchRoute(path());
@@ -108,73 +119,6 @@ export default function App() {
     if (current.name === "not-found") return "__not-found";
     return current.name === "category" ? current.params.category : current.name;
   };
-  // Keep visited pages mounted and just hide them. Switching back then shows
-  // the already-loaded content immediately instead of remounting the page and
-  // flashing its skeleton again.
-  const [visited, setVisited] = createSignal<string[]>([routeKey()]);
-  createEffect(() => {
-    const key = routeKey();
-    setVisited((current) => (current.includes(key) ? current : [...current, key]));
-  });
-  createEffect(
-    on(
-      view,
-      (current) => {
-        // Drop the mounted page set on logout so the next login starts from a
-        // single page instead of reviving every previously visited tab.
-        if (current !== "app") setVisited([]);
-      },
-      { defer: true },
-    ),
-  );
-  const mountedKeys = () => {
-    const current = routeKey();
-    const list = visited();
-    return list.includes(current) ? list : [...list, current];
-  };
-
-  function renderRoutePage(key: string, current: Manifest) {
-    switch (key) {
-      case "overview":
-        return <Overview refresh={refreshTick()} manifest={current} />;
-      case "subscriptions":
-        return <Subscriptions refresh={refreshTick()} manifest={current} />;
-      case "subscription":
-        return <SubscriptionSettings refresh={refreshTick()} manifest={current} />;
-      case "api_keys":
-        return <ApiKeys refresh={refreshTick()} manifest={current} />;
-      case "nodes":
-        return <Nodes manifest={current} refresh={refreshTick()} />;
-      case "inbounds":
-        return <Inbounds manifest={current} refresh={refreshTick()} />;
-      case "outbounds":
-        return (
-          <Outbounds manifest={current} refresh={refreshTick()} focus={routeId()} />
-        );
-      case "access_groups":
-        return (
-          <AccessGroups manifest={current} refresh={refreshTick()} focus={routeId()} />
-        );
-      case "provisioning_templates":
-        return (
-          <ProvisioningTemplates manifest={current} refresh={refreshTick()} focus={routeId()} />
-        );
-      case "vouchers":
-        return <Vouchers manifest={current} />;
-      case "fleet":
-        return <Fleet />;
-      case "routing":
-        return <Routing refresh={refreshTick()} />;
-      case "logs":
-        return <Logs manifest={current} refresh={refreshTick()} active={key === routeKey()} />;
-      case "panel":
-        return <Admins manifest={current} refresh={refreshTick()} />;
-      case "__not-found":
-        return <NotFound />;
-      default:
-        return <NotFound />;
-    }
-  }
 
   const title = () => {
     const current = route();
@@ -236,13 +180,14 @@ export default function App() {
               onLogout={logout}
               refresh={refreshTick()}
             >
-              <For each={mountedKeys()}>
-                {(key) => (
-                  <div class="route-page" hidden={key !== routeKey()}>
-                    {renderRoutePage(key, loaded())}
-                  </div>
-                )}
-              </For>
+              <div class="route-page">
+                <RoutePage
+                  routeKey={routeKey()}
+                  routeId={routeId()}
+                  manifest={loaded()}
+                  refresh={refreshTick()}
+                />
+              </div>
             </Shell>
           )}
         </Match>
@@ -253,3 +198,60 @@ export default function App() {
   );
 }
 
+function RoutePage(props: {
+  routeKey: string;
+  routeId: string;
+  manifest: Manifest;
+  refresh: number;
+}) {
+  return (
+    <Switch fallback={<NotFound />}>
+      <Match when={props.routeKey === "overview"}>
+        <Overview refresh={props.refresh} manifest={props.manifest} />
+      </Match>
+      <Match when={props.routeKey === "subscriptions"}>
+        <Subscriptions refresh={props.refresh} manifest={props.manifest} />
+      </Match>
+      <Match when={props.routeKey === "subscription"}>
+        <SubscriptionSettings refresh={props.refresh} manifest={props.manifest} />
+      </Match>
+      <Match when={props.routeKey === "api_keys"}>
+        <ApiKeys refresh={props.refresh} manifest={props.manifest} />
+      </Match>
+      <Match when={props.routeKey === "nodes"}>
+        <Nodes manifest={props.manifest} refresh={props.refresh} />
+      </Match>
+      <Match when={props.routeKey === "inbounds"}>
+        <Inbounds manifest={props.manifest} refresh={props.refresh} />
+      </Match>
+      <Match when={props.routeKey === "outbounds"}>
+        <Outbounds manifest={props.manifest} refresh={props.refresh} focus={props.routeId} />
+      </Match>
+      <Match when={props.routeKey === "access_groups"}>
+        <AccessGroups manifest={props.manifest} refresh={props.refresh} focus={props.routeId} />
+      </Match>
+      <Match when={props.routeKey === "provisioning_templates"}>
+        <ProvisioningTemplates
+          manifest={props.manifest}
+          refresh={props.refresh}
+          focus={props.routeId}
+        />
+      </Match>
+      <Match when={props.routeKey === "vouchers"}>
+        <Vouchers manifest={props.manifest} />
+      </Match>
+      <Match when={props.routeKey === "fleet"}>
+        <Fleet />
+      </Match>
+      <Match when={props.routeKey === "routing"}>
+        <Routing refresh={props.refresh} />
+      </Match>
+      <Match when={props.routeKey === "logs"}>
+        <Logs manifest={props.manifest} refresh={props.refresh} />
+      </Match>
+      <Match when={props.routeKey === "panel"}>
+        <Admins manifest={props.manifest} refresh={props.refresh} />
+      </Match>
+    </Switch>
+  );
+}

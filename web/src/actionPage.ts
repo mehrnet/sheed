@@ -1,4 +1,4 @@
-import { createEffect, createSignal, on, onMount } from "solid-js";
+import { createEffect, createSignal, on, onCleanup, onMount } from "solid-js";
 import { errorMessage } from "./api";
 import type { ActionSpec, Manifest } from "./types";
 
@@ -36,25 +36,37 @@ export function createActionList<T>(options: {
   const [loading, setLoading] = createSignal(true);
   const [error, setError] = createSignal<string | null>(null);
   let inFlight = false;
+  let pending = false;
+  let disposed = false;
 
   async function load() {
-    if (inFlight) return;
+    if (disposed) return;
+    if (inFlight) {
+      pending = true;
+      return;
+    }
     inFlight = true;
     const showSkeleton = items().length === 0;
     if (showSkeleton) setLoading(true);
     setError(null);
     try {
       const next = await options.fetchItems();
+      if (disposed) return;
       setItems((current) => {
         const byId = new Map(current.map((item) => [options.key(item), item]));
         return next.map((item) => byId.get(options.key(item)) ?? item);
       });
     } catch (cause) {
+      if (disposed) return;
       setError(errorMessage(cause));
       if (items().length === 0) setItems([]);
     } finally {
       inFlight = false;
-      setLoading(false);
+      if (!disposed) setLoading(false);
+      if (pending && !disposed) {
+        pending = false;
+        void load();
+      }
     }
   }
 
@@ -69,6 +81,11 @@ export function createActionList<T>(options: {
       ),
     );
   }
+
+  onCleanup(() => {
+    disposed = true;
+    pending = false;
+  });
 
   return { items, loading, error, setError, load };
 }
