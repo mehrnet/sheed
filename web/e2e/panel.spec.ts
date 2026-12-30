@@ -301,3 +301,21 @@ test("navigation away from filtered users and logs stays on the destination", as
   await expect(page.getByRole("heading", { name: "Overview", exact: true })).toBeVisible();
   await expect(page).toHaveURL(/\/$/);
 });
+
+test("docs page renders one section at a time with highlighted code", async ({ page }) => {
+  await page.goto("/docs");
+  await expect(page.locator("#doc-view h1")).toHaveText("Panel management API");
+  await expect(page.locator("#doc-view [data-doc-section]")).toHaveCount(1);
+
+  await page
+    .getByRole("link", { name: /Users, access groups, and quotas/ })
+    .click();
+  await expect(page).toHaveURL(/#category-subscriptions$/);
+  await expect(page.locator("#doc-view [data-doc-section]")).toHaveCount(1);
+
+  const card = page.locator("#doc-view .action-card").first();
+  await expect(card).toBeVisible();
+  await expect(card.locator("pre.highlighted").first()).toBeVisible();
+  await card.getByRole("tab", { name: "Response" }).click();
+  await expect(card.locator('[data-panel="response"]')).toBeVisible();
+});
