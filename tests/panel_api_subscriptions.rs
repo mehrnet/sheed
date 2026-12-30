@@ -820,6 +820,13 @@ async fn panel_admin_management_actions_and_public_docs(pool: sqlx::PgPool) {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        response
+            .headers()
+            .get(header::CONTENT_SECURITY_POLICY)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.contains("script-src 'self' 'unsafe-inline'"))
+    );
     let docs = body_text(response).await;
     assert!(docs.contains("panel.admins.create"), "{docs}");
     assert!(docs.contains("Panel management API"), "{docs}");
