@@ -103,7 +103,7 @@ async fn native_action(
     request_json(
         app,
         "POST",
-        &format!("__NATIVE_API_V1__/actions/{action_id}"),
+        &format!("/api/v1/actions/{action_id}"),
         token,
         body,
     )
@@ -132,7 +132,7 @@ async fn marzban_token_admin_and_meta_endpoints(pool: sqlx::PgPool) {
     let response = app
         .clone()
         .oneshot(
-            request("GET", "__NATIVE_API_V1__/me")
+            request("GET", "/api/v1/me")
                 .header(header::AUTHORIZATION, format!("Bearer {token}"))
                 .body(Body::empty())
                 .unwrap(),

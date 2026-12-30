@@ -135,7 +135,7 @@ async fn native_action(
     request_json(
         app,
         "POST",
-        &format!("__NATIVE_API_V1__/actions/{action_id}"),
+        &format!("/api/v1/actions/{action_id}"),
         token,
         body,
     )
