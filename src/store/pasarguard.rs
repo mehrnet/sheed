@@ -286,6 +286,17 @@ impl PgStore {
         Ok(record)
     }
 
+    pub async fn clear_pasarguard_marzban_inbounds(
+        &self,
+        username: &str,
+    ) -> Result<(), StoreError> {
+        sqlx::query("UPDATE pasarguard_users SET marzban_inbounds = NULL WHERE username = $1")
+            .bind(username)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     pub async fn update_pasarguard_user(
         &self,
         username: &str,

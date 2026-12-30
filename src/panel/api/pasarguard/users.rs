@@ -582,6 +582,11 @@ pub(crate) async fn modify_user(
         && record.access_group_id.as_deref() != Some(group.access_group_id.as_str())
     {
         assign_access_group(&state, updated.persisted.id, &group.access_group_id, now).await?;
+        state
+            .store
+            .clear_pasarguard_marzban_inbounds(&record.username)
+            .await
+            .map_err(store_error)?;
         load_record(&state, &lookup_from_record(&updated)).await?
     } else {
         updated
