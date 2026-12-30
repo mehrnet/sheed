@@ -37,11 +37,15 @@ fn otpauth_and_public_subscription_paths_are_redacted() {
     assert_eq!(redacted["secret"], "[redacted]");
     assert_eq!(redacted["otpauth_url"], "[redacted]");
     assert_eq!(
-        super::audit_request_path("/sub/secret-token"),
+        super::audit_request_path("/sub/secret-token", "sub"),
         "/sub/[redacted]"
     );
     assert_eq!(
-        super::audit_request_path("/api/v1/manifest"),
+        super::audit_request_path("/links/secret-token", "links"),
+        "/links/[redacted]"
+    );
+    assert_eq!(
+        super::audit_request_path("/api/v1/manifest", "links"),
         "/api/v1/manifest"
     );
 }

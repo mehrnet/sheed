@@ -1040,8 +1040,9 @@ the subscription's single sheed Access Group.
   system/inbounds/core metadata.
 * Public `/sub/<token>/links` returns plain newline-separated share links;
   `/xray`, `/links_base64`, `/wireguard`, `/openvpn`, and `/link` mirror
-  supported native formats. `subscription_url` is always generated from the
-  domain's `public_url` root, never `/mb` or `/pg`.
+  supported native formats. `subscription_url` is generated from the panel
+  origin plus `api.sub_base_path` (default `sub/`), independent of the panel
+  base path in `api.public_url` and never prefixed with `/mb` or `/pg`.
 * Compatibility errors use `{"detail": "..."}` with each facade's status
   codes. Admin writes, per-admin limits, custom roles, user templates, group
   mutations, nodes, hosts, cores, settings, and API-key management are outside
@@ -1052,7 +1053,13 @@ the subscription's single sheed Access Group.
 
 ## Public subscription endpoint
 
-`GET /sub/{token}` is the public subscription-content route; the only other
+`GET /sub/{token}` is the default public subscription-content route. The base
+path is configurable with `api.sub_base_path` (default `sub/`) and is resolved
+against the panel origin independently of `api.public_url`'s panel path; for
+example `api.public_url = "https://panel.example/panel"` and
+`api.sub_base_path = "links/"` produce
+`https://panel.example/links/<token>`. The default `/sub/<token>` route remains
+an alias when a custom base path is configured. the only other
 public mutation route is voucher redemption at `POST /api/v1/vouchers/redeem`
 described in the voucher exposure model above. The complete path token is the
 bearer secret. Tokens are opaque strings and may contain URL path

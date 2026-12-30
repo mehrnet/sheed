@@ -16,6 +16,7 @@ pub const DEFAULT_API_LISTEN: &str = "127.0.0.1:54330";
 pub const DEFAULT_CONTROL_LISTEN: &str = "127.0.0.1:54331";
 pub const DEFAULT_KEY_FILE: &str = "secrets/master.key";
 pub const DEFAULT_DRAIN_TIMEOUT_SECONDS: u64 = 30;
+pub const DEFAULT_SUB_BASE_PATH: &str = "sub/";
 
 /// Top-level `sheed.toml`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -52,8 +53,13 @@ impl Default for InstanceSection {
 pub struct ApiSection {
     /// Local HTTP listen address.
     pub listen: String,
-    /// URL the CLI should use for this instance, for example behind a proxy.
+    /// Panel base URL used by the CLI, for example `https://panel.example/panel`.
+    /// Its path is the panel base path; public subscription links use only its
+    /// origin plus `sub_base_path`.
     pub public_url: Option<String>,
+    /// Public subscription base path relative to the panel origin. Defaults to
+    /// `sub/`, producing `https://<origin>/sub/<token>`.
+    pub sub_base_path: String,
 }
 
 impl Default for ApiSection {
@@ -61,6 +67,7 @@ impl Default for ApiSection {
         Self {
             listen: DEFAULT_API_LISTEN.to_owned(),
             public_url: None,
+            sub_base_path: DEFAULT_SUB_BASE_PATH.to_owned(),
         }
     }
 }
@@ -315,6 +322,11 @@ impl Instance {
         format!("http://{listen}")
     }
 
+    /// Validated subscription base path (without leading or trailing slash).
+    pub fn subscription_base_path(&self) -> Result<String, &'static str> {
+        crate::subscription_token::normalize_base_path(&self.config.api.sub_base_path)
+    }
+
     pub fn ensure_layout(&self) -> Result<()> {
         crate::config_fs::ensure_dirs(&[
             self.data_dir(),
@@ -386,7 +398,12 @@ mod tests {
         assert_eq!(instance.api_url(), "http://127.0.0.1:54330");
         instance.config.api.listen = "0.0.0.0:9000".into();
         assert_eq!(instance.api_url(), "http://127.0.0.1:9000");
-        instance.config.api.public_url = Some("https://panel.example.com/".into());
-        assert_eq!(instance.api_url(), "https://panel.example.com");
+        instance.config.api.public_url = Some("https://panel.example.com/panel/".into());
+        assert_eq!(instance.api_url(), "https://panel.example.com/panel");
+        assert_eq!(instance.subscription_base_path(), Ok("sub".into()));
+        instance.config.api.sub_base_path = "links/".into();
+        assert_eq!(instance.subscription_base_path(), Ok("links".into()));
+        instance.config.api.sub_base_path = "api".into();
+        assert!(instance.subscription_base_path().is_err());
     }
 }

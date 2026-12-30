@@ -160,7 +160,7 @@ fn outcome_name(outcome: crate::store::RedeemOutcome) -> &'static str {
 }
 
 fn public_redemption_response(
-    public_url: &str,
+    subscription_base_url: &str,
     allow_already_redeemed: bool,
     result: &crate::store::RedeemResult,
 ) -> Option<Value> {
@@ -170,7 +170,7 @@ fn public_redemption_response(
     let subscription_url = result
         .subscription_token
         .as_deref()
-        .map(|token| crate::subscription_token::url(public_url, token))
+        .map(|token| crate::subscription_token::url_from_base(subscription_base_url, token))
         .unwrap_or_default();
     Some(json!({
         "outcome": outcome_name(result.outcome),
@@ -426,6 +426,7 @@ pub(super) async fn public_redeem(
         None
     };
     let allow_already_redeemed = !matches!(auth, PublicAuth::Anonymous);
+    let subscription_base_url = state.subscription_base_url();
     let redeemed = state
         .store
         .redeem_with_generator_checked_idempotent(
@@ -438,11 +439,7 @@ pub(super) async fn public_redeem(
             completion_key,
             now,
             |result| {
-                public_redemption_response(
-                    state.public_url.as_str(),
-                    allow_already_redeemed,
-                    result,
-                )
+                public_redemption_response(&subscription_base_url, allow_already_redeemed, result)
             },
         )
         .await;
@@ -461,7 +458,8 @@ pub(super) async fn public_redeem(
     match redeemed {
         Ok(result) => {
             let outcome = outcome_name(result.outcome);
-            let Some(value) = public_redemption_response(state.public_url.as_str(), true, &result)
+            let Some(value) =
+                public_redemption_response(&state.subscription_base_url(), true, &result)
             else {
                 return Err(public_rejected());
             };

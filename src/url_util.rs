@@ -131,6 +131,16 @@ impl PublicUrl {
         &self.0
     }
 
+    /// Scheme and authority without any panel base path.
+    pub fn origin(&self) -> String {
+        let scheme_end = self.0.find("://").map(|index| index + 3).unwrap_or(0);
+        let authority_end = self.0[scheme_end..]
+            .find('/')
+            .map(|index| scheme_end + index)
+            .unwrap_or(self.0.len());
+        self.0[..authority_end].to_owned()
+    }
+
     /// Host portion suitable for `host:port` control endpoints.
     pub fn host_for_control(&self) -> String {
         let rest = self
@@ -351,6 +361,12 @@ mod tests {
         assert_eq!(
             validate_public_url("https://panel.example/base/").unwrap(),
             "https://panel.example/base"
+        );
+        assert_eq!(
+            PublicUrl::parse("https://panel.example/base/")
+                .unwrap()
+                .origin(),
+            "https://panel.example"
         );
         assert_eq!(
             validate_public_url("http://[2001:db8::1]:54330").unwrap(),

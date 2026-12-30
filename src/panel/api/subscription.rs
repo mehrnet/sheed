@@ -415,8 +415,7 @@ pub(super) async fn subscription_token(
     {
         tracing::warn!(%error, subscription_id, "recording subscription update failed");
     }
-    let subscription_url =
-        crate::subscription_token::url(state.public_url.as_str(), &effective_token);
+    let subscription_url = state.subscription_url(&effective_token);
     let render_input = SubscriptionRenderInput {
         persisted,
         subscription_name,
@@ -587,7 +586,7 @@ fn render_subscription_response(input: SubscriptionRenderInput) -> Result<Respon
         (i128::from(remaining) - i128::from(overage_bytes))
             .clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
     });
-    let base_path = crate::subscription_token::path(&token);
+    let base_path = state.subscription_path(&token);
     let profiles = if serviceable {
         build_profiles(&inbounds, &outbounds, &current_access, &base_path)
     } else {

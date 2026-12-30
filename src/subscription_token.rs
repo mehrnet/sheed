@@ -117,14 +117,113 @@ fn hex_value(byte: u8) -> Option<u8> {
     }
 }
 
-/// Canonical public path (`/sub/<encoded token>`).
-pub fn path(token: &str) -> String {
-    format!("/sub/{}", encode_path(token))
+/// Default subscription base path, relative to the panel origin.
+pub const DEFAULT_BASE_PATH: &str = "sub/";
+
+/// Validate and normalize a configurable subscription base path.
+///
+/// The returned value has no leading or trailing slash (for example `sub`).
+pub fn normalize_base_path(value: &str) -> Result<String, &'static str> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 {
+        return Err("subscription base path must be between 1 and 128 characters");
+    }
+    if trimmed
+        .chars()
+        .any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        return Err("subscription base path must not contain whitespace or control characters");
+    }
+    let path = trimmed.trim_matches('/');
+    if path.is_empty() {
+        return Err("subscription base path must not be empty");
+    }
+    for segment in path.split('/') {
+        if segment.is_empty() || segment == "." || segment == ".." {
+            return Err("subscription base path has an invalid segment");
+        }
+        if !segment
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | '~'))
+        {
+            return Err(
+                "subscription base path may only contain alphanumeric characters, -, _, ., and ~",
+            );
+        }
+    }
+    let first = path
+        .split('/')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if matches!(
+        first.as_str(),
+        "api"
+            | "mb"
+            | "pg"
+            | "docs"
+            | "healthz"
+            | "readyz"
+            | "metrics"
+            | "app.js"
+            | "style.css"
+            | "favicon.svg"
+            | "fonts"
+    ) {
+        return Err("subscription base path conflicts with a reserved route");
+    }
+    Ok(path.to_owned())
 }
 
-/// Canonical public URL for one token.
+/// Canonical public path for a configured base path (`/<base>/<encoded token>`).
+pub fn path_at(base_path: &str, token: &str) -> String {
+    format!("/{}/{}", base_path.trim_matches('/'), encode_path(token))
+}
+
+/// Canonical default public path (`/sub/<encoded token>`).
+pub fn path(token: &str) -> String {
+    path_at(DEFAULT_BASE_PATH, token)
+}
+
+/// Append an encoded token to a full subscription base URL
+/// (`https://host/sub` + token -> `https://host/sub/<token>`).
+pub fn url_from_base(base_url: &str, token: &str) -> String {
+    format!("{}/{}", base_url.trim_end_matches('/'), encode_path(token))
+}
+
+/// Build a full subscription base URL from a panel origin and base path.
+pub fn base_url(origin: &str, base_path: &str) -> String {
+    format!(
+        "{}/{}",
+        origin.trim_end_matches('/'),
+        base_path.trim_matches('/')
+    )
+}
+
+/// Build the public subscription URL for one token under a configured base.
+pub fn url_with_base(origin: &str, base_path: &str, token: &str) -> String {
+    url_from_base(&base_url(origin, base_path), token)
+}
+
+/// Canonical default public URL for one token.
 pub fn url(public_url: &str, token: &str) -> String {
-    format!("{}{}", public_url.trim_end_matches('/'), path(token))
+    url_with_base(public_url, DEFAULT_BASE_PATH, token)
+}
+
+/// Build the subscription URL used by a replica redirect.
+///
+/// Default replica upstream URLs have no path and append the default `/sub/`
+/// path. A custom subscription base path is carried in the upstream URL path,
+/// in which case the token is appended directly.
+pub fn url_for_upstream(upstream_url: &str, token: &str) -> String {
+    let trimmed = upstream_url.trim_end_matches('/');
+    let authority_start = trimmed.find("://").map(|index| index + 2).unwrap_or(0);
+    let authority = &trimmed[authority_start..];
+    if authority.contains('/') {
+        url_from_base(trimmed, token)
+    } else {
+        url(trimmed, token)
+    }
 }
 
 #[cfg(test)]
@@ -165,6 +264,45 @@ mod tests {
             url("https://panel.example/", "legacy-package/token"),
             "https://panel.example/sub/legacy-package/token"
         );
+        assert_eq!(path_at("links", "alias?x=1"), "/links/alias%3Fx=1");
+        assert_eq!(
+            url_with_base(
+                "https://panel.example/panel/",
+                "links/",
+                "legacy-package/token"
+            ),
+            "https://panel.example/links/legacy-package/token"
+        );
+        assert_eq!(
+            url_for_upstream("https://panel.example", "token"),
+            "https://panel.example/sub/token"
+        );
+        assert_eq!(
+            url_for_upstream("https://panel.example/subs", "token"),
+            "https://panel.example/subs/token"
+        );
+    }
+
+    #[test]
+    fn normalizes_subscription_base_paths() {
+        assert_eq!(normalize_base_path("sub/"), Ok("sub".into()));
+        assert_eq!(normalize_base_path("/sub/"), Ok("sub".into()));
+        assert_eq!(normalize_base_path("links/v1/"), Ok("links/v1".into()));
+        for invalid in [
+            "",
+            "/",
+            "a//b",
+            "../sub",
+            "sub/../other",
+            "api",
+            "mb/api",
+            "pg",
+            "docs",
+            "a b",
+            "sub?x=1",
+        ] {
+            assert!(normalize_base_path(invalid).is_err(), "{invalid}");
+        }
     }
 
     #[test]

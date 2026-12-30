@@ -125,7 +125,7 @@ pub(crate) async fn create_user(
         record
     };
     Ok(axum::Json(model::user_response(
-        state.public_url.as_str(),
+        &state.subscription_base_url(),
         &record,
         now,
     )))
@@ -142,7 +142,7 @@ pub(crate) async fn get_user(
     let record = load_user(&state, &username).await?;
     ensure_read(&principal, &record)?;
     Ok(axum::Json(model::user_response(
-        state.public_url.as_str(),
+        &state.subscription_base_url(),
         &record,
         now(),
     )))
@@ -205,7 +205,7 @@ pub(crate) async fn get_users(
         .into_iter()
         .skip(offset)
         .take(limit.unwrap_or(usize::MAX))
-        .map(|record| model::user_response(state.public_url.as_str(), &record, now))
+        .map(|record| model::user_response(&state.subscription_base_url(), &record, now))
         .collect::<Vec<_>>();
     Ok(axum::Json(json!({ "users": page, "total": total })))
 }
@@ -313,7 +313,7 @@ pub(crate) async fn modify_user(
         updated
     };
     Ok(axum::Json(model::user_response(
-        state.public_url.as_str(),
+        &state.subscription_base_url(),
         &updated,
         now,
     )))
@@ -357,7 +357,7 @@ pub(crate) async fn reset_user_usage(
         return Err(MarzbanError::not_found("User not found"));
     };
     Ok(axum::Json(model::user_response(
-        state.public_url.as_str(),
+        &state.subscription_base_url(),
         &updated,
         now,
     )))
@@ -425,7 +425,7 @@ pub(crate) async fn revoke_user_subscription(
         .ok_or_else(|| MarzbanError::not_found("User not found"))?;
     let updated = load_user(&state, &username).await?;
     Ok(axum::Json(model::user_response(
-        state.public_url.as_str(),
+        &state.subscription_base_url(),
         &updated,
         now,
     )))
@@ -611,7 +611,7 @@ pub(crate) async fn set_user_owner(
         .map_err(store_error)?;
     let updated = load_user(&state, &username).await?;
     Ok(axum::Json(model::user_response(
-        state.public_url.as_str(),
+        &state.subscription_base_url(),
         &updated,
         now,
     )))
@@ -681,7 +681,7 @@ pub(crate) async fn activate_next_plan(
         .map_err(store_error)?
         .ok_or_else(|| MarzbanError::not_found("User not found"))?;
     Ok(axum::Json(model::user_response(
-        state.public_url.as_str(),
+        &state.subscription_base_url(),
         &updated,
         now,
     )))

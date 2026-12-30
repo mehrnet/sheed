@@ -869,7 +869,7 @@ where
         let Some(upstream) = crate::url_util::validate_public_url(&upstream).ok() else {
             return write_response(stream, 503, "text/plain", "replica upstream invalid\n").await;
         };
-        let mut target = crate::subscription_token::url(&upstream, &token);
+        let mut target = crate::subscription_token::url_for_upstream(&upstream, &token);
         if !redirect_query.is_empty() {
             target.push('?');
             target.push_str(&redirect_query);

@@ -101,8 +101,10 @@ pub struct ApiState {
     pub events: EventHub,
     pub live: LiveMetrics,
     pub metrics: Arc<Metrics>,
-    /// Validated base URL used to build public subscription links.
+    /// Validated panel base URL. Its path is the panel base path.
     pub public_url: PublicUrl,
+    /// Subscription base path relative to the panel origin (no slashes around it).
+    pub subscription_base_path: String,
     /// Instance certificate directory, used for panel-owned CAs.
     pub certs_dir: std::path::PathBuf,
     /// Writable directory for staged panel/nodes update artifacts.
@@ -144,6 +146,9 @@ impl ApiState {
             metrics: Arc::new(Metrics::new()),
             public_url: PublicUrl::parse("http://127.0.0.1:54330")
                 .expect("default public URL is valid"),
+            subscription_base_path: crate::subscription_token::DEFAULT_BASE_PATH
+                .trim_matches('/')
+                .to_owned(),
             certs_dir: std::path::PathBuf::from("certs"),
             updates_dir: std::path::PathBuf::from("updates"),
             login_limiter: Arc::new(Mutex::new(LoginLimiter::from_env())),
@@ -218,6 +223,26 @@ impl ApiState {
         }
         self
     }
+
+    pub fn with_subscription_base_path(mut self, value: &str) -> Result<Self, &'static str> {
+        self.subscription_base_path = crate::subscription_token::normalize_base_path(value)?;
+        Ok(self)
+    }
+
+    /// Public path for one subscription token under the configured base path.
+    pub fn subscription_path(&self, token: &str) -> String {
+        crate::subscription_token::path_at(&self.subscription_base_path, token)
+    }
+
+    /// Absolute base URL for subscription links (`https://host/<base>`).
+    pub fn subscription_base_url(&self) -> String {
+        crate::subscription_token::base_url(&self.public_url.origin(), &self.subscription_base_path)
+    }
+
+    /// Absolute public subscription URL for one token, independent of the panel path.
+    pub fn subscription_url(&self, token: &str) -> String {
+        crate::subscription_token::url_from_base(&self.subscription_base_url(), token)
+    }
 }
 
 /// Per-request attribution copied into journal rows and job records.
@@ -238,7 +263,11 @@ impl RequestMeta {
     }
 }
 
-async fn request_context(mut request: Request, next: Next) -> Response {
+async fn request_context(
+    State(state): State<ApiState>,
+    mut request: Request,
+    next: Next,
+) -> Response {
     let headers = request.headers();
     let direct_ip = request
         .extensions()
@@ -257,7 +286,7 @@ async fn request_context(mut request: Request, next: Next) -> Response {
     };
     let request_id = inbound_request_id.unwrap_or_else(generate_request_id);
     let method = request.method().as_str().to_owned();
-    let path = audit_request_path(request.uri().path());
+    let path = audit_request_path(request.uri().path(), &state.subscription_base_path);
     let forwarded_ip = headers
         .get("x-forwarded-for")
         .and_then(|value| value.to_str().ok())
@@ -312,12 +341,18 @@ async fn request_context(mut request: Request, next: Next) -> Response {
     response
 }
 
-fn audit_request_path(path: &str) -> String {
-    if path.starts_with("/sub/") {
-        "/sub/[redacted]".to_owned()
-    } else {
-        path.to_owned()
+fn audit_request_path(path: &str, subscription_base_path: &str) -> String {
+    let mut bases = vec!["sub"];
+    if subscription_base_path != "sub" {
+        bases.push(subscription_base_path);
     }
+    for base in bases {
+        let prefix = format!("/{base}/");
+        if path.starts_with(&prefix) {
+            return format!("/{base}/[redacted]");
+        }
+    }
+    path.to_owned()
 }
 
 fn trust_proxy_headers() -> bool {
@@ -393,7 +428,9 @@ fn generate_request_id() -> String {
 
 #[rustfmt::skip]
 pub fn router(state: ApiState) -> Router {
-    Router::new()
+    let custom_subscription_route = (state.subscription_base_path != "sub")
+        .then(|| format!("/{}/{{*token}}", state.subscription_base_path));
+    let mut router = Router::new()
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
         .route("/metrics", get(metrics))
@@ -498,10 +535,15 @@ pub fn router(state: ApiState) -> Router {
         .route("/api/v1/live/metrics", get(live_metrics))
         .route("/sub/{*token}", get(subscription_token))
         .route("/api/v1/live/metrics/ws", get(live_metrics_socket))
+        ;
+    if let Some(path) = custom_subscription_route {
+        router = router.route(&path, get(subscription_token));
+    }
+    router
         .fallback(spa_fallback)
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
         .layer(middleware::from_fn(security_headers))
-        .layer(middleware::from_fn(request_context))
+        .layer(middleware::from_fn_with_state(state.clone(), request_context))
         .with_state(state)
 }
 
@@ -1478,7 +1520,7 @@ async fn spa_fallback(
             Some("not_found"),
             Some("bearer"),
             &meta,
-            json!({ "method": method.as_str(), "path": audit_request_path(uri.path()) }),
+            json!({ "method": method.as_str(), "path": audit_request_path(uri.path(), &state.subscription_base_path) }),
         )
         .await;
         ApiFailure::not_found("route not found").into_response()

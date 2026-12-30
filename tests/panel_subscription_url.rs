@@ -10,6 +10,8 @@ use common::*;
 use axum::body::Body;
 use axum::http::{StatusCode, header};
 use serde_json::json;
+use sheed::panel::api::router;
+use sheed::url_util::PublicUrl;
 use tower::ServiceExt;
 
 #[sqlx::test(migrations = "./migrations")]
@@ -666,4 +668,76 @@ async fn subscription_page_and_admin_modal_expose_honest_observations(pool: sqlx
         detail["observations"]["ip_access_windows"][0]["node_id"],
         NODE_ID
     );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn panel_and_subscription_base_paths_are_independent(pool: sqlx::PgPool) {
+    let owner_token = seed_owner(&pool).await;
+
+    // A custom panel public_url path must not prefix subscription URLs, and a
+    // custom subscription base path is served directly.
+    let api = state(pool.clone())
+        .with_public_url(Some(
+            PublicUrl::parse("https://panel.example/panel/").unwrap(),
+        ))
+        .with_subscription_base_path("links/")
+        .unwrap();
+    let app = router(api);
+    let _ = create_empty_subscription(&app, &owner_token, 1).await;
+    let (status, rotated) = action(
+        &app,
+        &owner_token,
+        "subscriptions.rotate_token",
+        json!({ "subscription_id": 1 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{rotated}");
+    let url = rotated["subscription_url"].as_str().unwrap();
+    assert!(url.starts_with("https://panel.example/links/"), "{url}");
+    assert!(!url.contains("/panel/links"), "{url}");
+    let path = url.strip_prefix("https://panel.example").unwrap();
+    let response = app
+        .clone()
+        .oneshot(
+            request("GET", &format!("{path}?format=json"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let view: serde_json::Value = serde_json::from_str(&body_text(response).await).unwrap();
+    assert_eq!(view["subscription_url"], path);
+
+    // The default sub base path stays at the origin even when the panel has a
+    // base path.
+    let default_api = state(pool.clone()).with_public_url(Some(
+        PublicUrl::parse("https://panel.example/panel").unwrap(),
+    ));
+    let default_app = router(default_api);
+    let _ = create_empty_subscription(&default_app, &owner_token, 2).await;
+    let (status, rotated) = action(
+        &default_app,
+        &owner_token,
+        "subscriptions.rotate_token",
+        json!({ "subscription_id": 2 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{rotated}");
+    let url = rotated["subscription_url"].as_str().unwrap();
+    assert!(url.starts_with("https://panel.example/sub/"), "{url}");
+    assert!(!url.contains("/panel/sub"), "{url}");
+
+    // The legacy /sub path remains an alias when a custom base path is set.
+    let legacy_path = format!("/sub/{}", path.strip_prefix("/links/").unwrap());
+    let response = app
+        .clone()
+        .oneshot(
+            request("GET", legacy_path.as_str())
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
 }
