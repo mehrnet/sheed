@@ -89,8 +89,8 @@ can switch a bot from `/mb` to `/pg` without losing its users.
 * `proxies` share the stored `proxy_settings` metadata with PasarGuard and are
   projected to the Marzban proxy protocol shape (`vmess`, `vless`, `trojan`,
   `shadowsocks`). `links` is always `[]`, and `subscription_url` is the native
-  sheed `/sub/<token>` URL built from the domain public URL, not `/mb` or
-  `/pg`.
+  sheed subscription URL built from the panel origin plus `api.sub_base_path`
+  (default `sub/`), not `/mb` or `/pg`.
 * `data_limit_reset_strategy` is stored and returned, but automatic calendar
   resets are not scheduled by this facade; use the explicit reset endpoints.
 * `on_hold_timeout`, `on_hold_expire_duration`, `next_plan`,
