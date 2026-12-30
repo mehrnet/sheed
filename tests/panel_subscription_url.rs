@@ -729,7 +729,7 @@ async fn panel_and_subscription_base_paths_are_independent(pool: sqlx::PgPool) {
     assert!(!url.contains("/panel/sub"), "{url}");
 
     // The legacy /sub path remains an alias when a custom base path is set.
-    let legacy_path = format!("/sub/{}", path.strip_prefix("/links/").unwrap());
+    let legacy_path = format!("/sub/{}?format=json", path.strip_prefix("/links/").unwrap());
     let response = app
         .clone()
         .oneshot(
