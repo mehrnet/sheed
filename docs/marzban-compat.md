@@ -1,6 +1,6 @@
 # Marzban v0.8.4 compatibility facade
 
-<!-- marzban-contract: pending -->
+<!-- marzban-contract: 90c4af378a1a2b87f06f4a65bf44f3d103093b29827634d9a70bfb4448e0baf1 -->
 
 Status: **frozen**. The facade in `src/panel/api/marzban` implements a bounded
 subset of the Marzban v0.8.4 HTTP API and does not silently track newer Marzban

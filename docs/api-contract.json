@@ -6587,202 +6587,40 @@
   ],
   "endpoints": [
     {
+      "auth": "bearer",
+      "description": "Delete one compatibility user and its subscription.",
+      "method": "DELETE",
+      "path": "/mb/api/user/{username}"
+    },
+    {
+      "auth": "bearer",
+      "description": "Delete expired or limited compatibility users.",
+      "method": "DELETE",
+      "path": "/mb/api/users/expired"
+    },
+    {
       "auth": "bearer/apikey",
       "description": "Delete one compatibility user by numeric ID.",
       "method": "DELETE",
-      "path": "/api/user/by-id/{user_id}"
+      "path": "/pg/api/user/by-id/{user_id}"
     },
     {
       "auth": "bearer/apikey",
       "description": "Delete one compatibility user by username.",
       "method": "DELETE",
-      "path": "/api/user/by-username/{username}"
+      "path": "/pg/api/user/by-username/{username}"
     },
     {
       "auth": "bearer/apikey",
       "description": "Delete one compatibility user and its subscription.",
       "method": "DELETE",
-      "path": "/api/user/{username}"
+      "path": "/pg/api/user/{username}"
     },
     {
       "auth": "bearer/apikey",
       "description": "Delete expired or otherwise cleaned-up compatibility users.",
       "method": "DELETE",
-      "path": "/api/users/expired"
-    },
-    {
-      "auth": "bearer/apikey",
-      "description": "Read the current PasarGuard-compatible admin object.",
-      "method": "GET",
-      "path": "/api/admin"
-    },
-    {
-      "auth": "bearer/apikey",
-      "description": "Read one built-in compatibility admin role.",
-      "method": "GET",
-      "path": "/api/admin-role/{role_id}"
-    },
-    {
-      "auth": "bearer/apikey",
-      "description": "List built-in compatibility admin roles.",
-      "method": "GET",
-      "path": "/api/admin-roles"
-    },
-    {
-      "auth": "bearer/apikey",
-      "description": "List built-in compatibility admin roles as id, name, and owner flag.",
-      "method": "GET",
-      "path": "/api/admin-roles/simple"
-    },
-    {
-      "auth": "bearer/apikey",
-      "description": "List panel admins with ownership and traffic metrics.",
-      "method": "GET",
-      "path": "/api/admins"
-    },
-    {
-      "auth": "bearer/apikey",
-      "description": "List panel admins as id and username pairs.",
-      "method": "GET",
-      "path": "/api/admins/simple"
-    },
-    {
-      "auth": "bearer/apikey",
-      "description": "Read one PasarGuard group mapped to a sheed Access Group.",
-      "method": "GET",
-      "path": "/api/group/{group_id}"
-    },
-    {
-      "auth": "bearer/apikey",
-      "description": "List sheed Access Groups as PasarGuard groups with stable numeric IDs.",
-      "method": "GET",
-      "path": "/api/groups"
-    },
-    {
-      "auth": "bearer/apikey",
-      "description": "List sheed Access Groups as PasarGuard id and name pairs.",
-      "method": "GET",
-      "path": "/api/groups/simple"
-    },
-    {
-      "auth": "bearer/apikey",
-      "description": "List sheed inbound tags exposed to PasarGuard clients.",
-      "method": "GET",
-      "path": "/api/inbounds"
-    },
-    {
-      "auth": "bearer/apikey",
-      "description": "List sheed inbound metadata as PasarGuard inbound summaries.",
-      "method": "GET",
-      "path": "/api/inbounds/details"
-    },
-    {
-      "auth": "bearer/apikey",
-      "description": "Read system resources and compatibility user counts.",
-      "method": "GET",
-      "path": "/api/system"
-    },
-    {
-      "auth": "bearer/apikey",
-      "description": "Read compatibility host resource statistics.",
-      "method": "GET",
-      "path": "/api/system/resources"
-    },
-    {
-      "auth": "bearer/apikey",
-      "description": "Read compatibility user status counts and bandwidth fields.",
-      "method": "GET",
-      "path": "/api/system/users"
-    },
-    {
-      "auth": "bearer/apikey",
-      "description": "Read one compatibility user by numeric ID.",
-      "method": "GET",
-      "path": "/api/user/by-id/{user_id}"
-    },
-    {
-      "auth": "bearer/apikey",
-      "description": "List subscription fetch history by ID.",
-      "method": "GET",
-      "path": "/api/user/by-id/{user_id}/sub_update"
-    },
-    {
-      "auth": "bearer/apikey",
-      "description": "Read compatibility usage statistics by ID.",
-      "method": "GET",
-      "path": "/api/user/by-id/{user_id}/usage"
-    },
-    {
-      "auth": "bearer/apikey",
-      "description": "Read one compatibility user by username.",
-      "method": "GET",
-      "path": "/api/user/by-username/{username}"
-    },
-    {
-      "auth": "bearer/apikey",
-      "description": "List subscription fetch history by username.",
-      "method": "GET",
-      "path": "/api/user/by-username/{username}/sub_update"
-    },
-    {
-      "auth": "bearer/apikey",
-      "description": "Read compatibility usage statistics by username.",
-      "method": "GET",
-      "path": "/api/user/by-username/{username}/usage"
-    },
-    {
-      "auth": "bearer/apikey",
-      "description": "Read compatibility HWID entries for one user.",
-      "method": "GET",
-      "path": "/api/user/{user_id}/hwids"
-    },
-    {
-      "auth": "bearer/apikey",
-      "description": "Render a user's subscription in a supported PasarGuard client format.",
-      "method": "GET",
-      "path": "/api/user/{user_id}/subscription/{client_type}"
-    },
-    {
-      "auth": "bearer/apikey",
-      "description": "Read one compatibility user by username.",
-      "method": "GET",
-      "path": "/api/user/{username}"
-    },
-    {
-      "auth": "bearer/apikey",
-      "description": "List subscription fetch history for one compatibility user.",
-      "method": "GET",
-      "path": "/api/user/{username}/sub_update"
-    },
-    {
-      "auth": "bearer/apikey",
-      "description": "Read compatibility usage statistics for one user.",
-      "method": "GET",
-      "path": "/api/user/{username}/usage"
-    },
-    {
-      "auth": "bearer/apikey",
-      "description": "List compatibility users with PasarGuard filters and sorting.",
-      "method": "GET",
-      "path": "/api/users"
-    },
-    {
-      "auth": "bearer/apikey",
-      "description": "List expired or otherwise cleaned-up compatibility usernames.",
-      "method": "GET",
-      "path": "/api/users/expired"
-    },
-    {
-      "auth": "bearer/apikey",
-      "description": "List compatibility users as id and username pairs.",
-      "method": "GET",
-      "path": "/api/users/simple"
-    },
-    {
-      "auth": "bearer/apikey",
-      "description": "Read aggregate compatibility usage.",
-      "method": "GET",
-      "path": "/api/users/usage"
+      "path": "/pg/api/users/expired"
     },
     {
       "auth": "public",
@@ -6845,10 +6683,244 @@
       "path": "/healthz"
     },
     {
+      "auth": "bearer",
+      "description": "Read the current Marzban-compatible admin object.",
+      "method": "GET",
+      "path": "/mb/api/admin"
+    },
+    {
+      "auth": "bearer",
+      "description": "Read compatibility core status.",
+      "method": "GET",
+      "path": "/mb/api/core"
+    },
+    {
+      "auth": "bearer",
+      "description": "List enabled sheed access groups as synthetic Marzban inbounds.",
+      "method": "GET",
+      "path": "/mb/api/inbounds"
+    },
+    {
+      "auth": "bearer",
+      "description": "Read system and compatibility user counts.",
+      "method": "GET",
+      "path": "/mb/api/system"
+    },
+    {
+      "auth": "bearer",
+      "description": "Read one compatibility user.",
+      "method": "GET",
+      "path": "/mb/api/user/{username}"
+    },
+    {
+      "auth": "bearer",
+      "description": "Read compatibility usage for one user.",
+      "method": "GET",
+      "path": "/mb/api/user/{username}/usage"
+    },
+    {
+      "auth": "bearer",
+      "description": "List compatibility users with Marzban filters and sorting.",
+      "method": "GET",
+      "path": "/mb/api/users"
+    },
+    {
+      "auth": "bearer",
+      "description": "List expired or limited compatibility usernames.",
+      "method": "GET",
+      "path": "/mb/api/users/expired"
+    },
+    {
+      "auth": "bearer",
+      "description": "Read aggregate compatibility usage.",
+      "method": "GET",
+      "path": "/mb/api/users/usage"
+    },
+    {
       "auth": "public",
       "description": "Prometheus metrics for the panel process.",
       "method": "GET",
       "path": "/metrics"
+    },
+    {
+      "auth": "bearer/apikey",
+      "description": "Read the current PasarGuard-compatible admin object.",
+      "method": "GET",
+      "path": "/pg/api/admin"
+    },
+    {
+      "auth": "bearer/apikey",
+      "description": "Read one built-in compatibility admin role.",
+      "method": "GET",
+      "path": "/pg/api/admin-role/{role_id}"
+    },
+    {
+      "auth": "bearer/apikey",
+      "description": "List built-in compatibility admin roles.",
+      "method": "GET",
+      "path": "/pg/api/admin-roles"
+    },
+    {
+      "auth": "bearer/apikey",
+      "description": "List built-in compatibility admin roles as id, name, and owner flag.",
+      "method": "GET",
+      "path": "/pg/api/admin-roles/simple"
+    },
+    {
+      "auth": "bearer/apikey",
+      "description": "List panel admins with ownership and traffic metrics.",
+      "method": "GET",
+      "path": "/pg/api/admins"
+    },
+    {
+      "auth": "bearer/apikey",
+      "description": "List panel admins as id and username pairs.",
+      "method": "GET",
+      "path": "/pg/api/admins/simple"
+    },
+    {
+      "auth": "bearer/apikey",
+      "description": "Read one PasarGuard group mapped to a sheed Access Group.",
+      "method": "GET",
+      "path": "/pg/api/group/{group_id}"
+    },
+    {
+      "auth": "bearer/apikey",
+      "description": "List sheed Access Groups as PasarGuard groups with stable numeric IDs.",
+      "method": "GET",
+      "path": "/pg/api/groups"
+    },
+    {
+      "auth": "bearer/apikey",
+      "description": "List sheed Access Groups as PasarGuard id and name pairs.",
+      "method": "GET",
+      "path": "/pg/api/groups/simple"
+    },
+    {
+      "auth": "bearer/apikey",
+      "description": "List sheed inbound tags exposed to PasarGuard clients.",
+      "method": "GET",
+      "path": "/pg/api/inbounds"
+    },
+    {
+      "auth": "bearer/apikey",
+      "description": "List sheed inbound metadata as PasarGuard inbound summaries.",
+      "method": "GET",
+      "path": "/pg/api/inbounds/details"
+    },
+    {
+      "auth": "bearer/apikey",
+      "description": "Read system resources and compatibility user counts.",
+      "method": "GET",
+      "path": "/pg/api/system"
+    },
+    {
+      "auth": "bearer/apikey",
+      "description": "Read compatibility host resource statistics.",
+      "method": "GET",
+      "path": "/pg/api/system/resources"
+    },
+    {
+      "auth": "bearer/apikey",
+      "description": "Read compatibility user status counts and bandwidth fields.",
+      "method": "GET",
+      "path": "/pg/api/system/users"
+    },
+    {
+      "auth": "bearer/apikey",
+      "description": "Read one compatibility user by numeric ID.",
+      "method": "GET",
+      "path": "/pg/api/user/by-id/{user_id}"
+    },
+    {
+      "auth": "bearer/apikey",
+      "description": "List subscription fetch history by ID.",
+      "method": "GET",
+      "path": "/pg/api/user/by-id/{user_id}/sub_update"
+    },
+    {
+      "auth": "bearer/apikey",
+      "description": "Read compatibility usage statistics by ID.",
+      "method": "GET",
+      "path": "/pg/api/user/by-id/{user_id}/usage"
+    },
+    {
+      "auth": "bearer/apikey",
+      "description": "Read one compatibility user by username.",
+      "method": "GET",
+      "path": "/pg/api/user/by-username/{username}"
+    },
+    {
+      "auth": "bearer/apikey",
+      "description": "List subscription fetch history by username.",
+      "method": "GET",
+      "path": "/pg/api/user/by-username/{username}/sub_update"
+    },
+    {
+      "auth": "bearer/apikey",
+      "description": "Read compatibility usage statistics by username.",
+      "method": "GET",
+      "path": "/pg/api/user/by-username/{username}/usage"
+    },
+    {
+      "auth": "bearer/apikey",
+      "description": "Read compatibility HWID entries for one user.",
+      "method": "GET",
+      "path": "/pg/api/user/{user_id}/hwids"
+    },
+    {
+      "auth": "bearer/apikey",
+      "description": "Render a user's subscription in a supported PasarGuard client format.",
+      "method": "GET",
+      "path": "/pg/api/user/{user_id}/subscription/{client_type}"
+    },
+    {
+      "auth": "bearer/apikey",
+      "description": "Read one compatibility user by username.",
+      "method": "GET",
+      "path": "/pg/api/user/{username}"
+    },
+    {
+      "auth": "bearer/apikey",
+      "description": "List subscription fetch history for one compatibility user.",
+      "method": "GET",
+      "path": "/pg/api/user/{username}/sub_update"
+    },
+    {
+      "auth": "bearer/apikey",
+      "description": "Read compatibility usage statistics for one user.",
+      "method": "GET",
+      "path": "/pg/api/user/{username}/usage"
+    },
+    {
+      "auth": "bearer/apikey",
+      "description": "List compatibility users with PasarGuard filters and sorting.",
+      "method": "GET",
+      "path": "/pg/api/users"
+    },
+    {
+      "auth": "bearer/apikey",
+      "description": "List expired or otherwise cleaned-up compatibility usernames.",
+      "method": "GET",
+      "path": "/pg/api/users/expired"
+    },
+    {
+      "auth": "bearer/apikey",
+      "description": "List compatibility users as id and username pairs.",
+      "method": "GET",
+      "path": "/pg/api/users/simple"
+    },
+    {
+      "auth": "bearer/apikey",
+      "description": "Read aggregate compatibility usage.",
+      "method": "GET",
+      "path": "/pg/api/users/usage"
+    },
+    {
+      "auth": "public",
+      "description": "Minimal OpenAPI marker used by PasarGuard clients to discover the /pg base path.",
+      "method": "GET",
+      "path": "/pg/openapi.json"
     },
     {
       "auth": "public",
@@ -6861,114 +6933,6 @@
       "description": "Public subscription payload and client links.",
       "method": "GET",
       "path": "/sub/{{token}}"
-    },
-    {
-      "auth": "public",
-      "description": "Authenticate a panel admin and issue a PasarGuard-compatible bearer token.",
-      "method": "POST",
-      "path": "/api/admin/token"
-    },
-    {
-      "auth": "bearer/apikey",
-      "description": "Create a fixed-billing subscription from a PasarGuard user payload.",
-      "method": "POST",
-      "path": "/api/user"
-    },
-    {
-      "auth": "bearer/apikey",
-      "description": "Activate the stored next plan by ID.",
-      "method": "POST",
-      "path": "/api/user/by-id/{user_id}/active_next"
-    },
-    {
-      "auth": "bearer/apikey",
-      "description": "Reset usage for one compatibility user by ID.",
-      "method": "POST",
-      "path": "/api/user/by-id/{user_id}/reset"
-    },
-    {
-      "auth": "bearer/apikey",
-      "description": "Rotate subscription credentials by ID.",
-      "method": "POST",
-      "path": "/api/user/by-id/{user_id}/revoke_sub"
-    },
-    {
-      "auth": "bearer/apikey",
-      "description": "Activate the stored next plan by username.",
-      "method": "POST",
-      "path": "/api/user/by-username/{username}/active_next"
-    },
-    {
-      "auth": "bearer/apikey",
-      "description": "Reset usage for one compatibility user by username.",
-      "method": "POST",
-      "path": "/api/user/by-username/{username}/reset"
-    },
-    {
-      "auth": "bearer/apikey",
-      "description": "Rotate subscription credentials by username.",
-      "method": "POST",
-      "path": "/api/user/by-username/{username}/revoke_sub"
-    },
-    {
-      "auth": "bearer/apikey",
-      "description": "Reset compatibility HWID entries for one user.",
-      "method": "POST",
-      "path": "/api/user/{user_id}/hwids/reset"
-    },
-    {
-      "auth": "bearer/apikey",
-      "description": "Activate the stored next plan for one compatibility user.",
-      "method": "POST",
-      "path": "/api/user/{username}/active_next"
-    },
-    {
-      "auth": "bearer/apikey",
-      "description": "Reset usage for one compatibility user by username.",
-      "method": "POST",
-      "path": "/api/user/{username}/reset"
-    },
-    {
-      "auth": "bearer/apikey",
-      "description": "Rotate subscription token and proxy metadata for one compatibility user.",
-      "method": "POST",
-      "path": "/api/user/{username}/revoke_sub"
-    },
-    {
-      "auth": "bearer/apikey",
-      "description": "Delete selected compatibility users by numeric ID.",
-      "method": "POST",
-      "path": "/api/users/bulk/delete"
-    },
-    {
-      "auth": "bearer/apikey",
-      "description": "Disable selected compatibility users by numeric ID.",
-      "method": "POST",
-      "path": "/api/users/bulk/disable"
-    },
-    {
-      "auth": "bearer/apikey",
-      "description": "Enable selected compatibility users by numeric ID.",
-      "method": "POST",
-      "path": "/api/users/bulk/enable"
-    },
-    {
-      "auth": "bearer/apikey",
-      "description": "Reset usage for selected compatibility users by numeric ID.",
-      "method": "POST",
-      "path": "/api/users/bulk/reset"
-    },
-    {
-      "auth": "bearer/apikey",
-      "description": "Rotate selected compatibility user subscriptions by numeric ID.",
-      "method": "POST",
-      "path": "/api/users/bulk/revoke_sub"
-    },
-    {
-      "auth": "bearer/apikey",
-      "description": "Reset usage for every compatibility user.",
-      "method": "POST",
-      "path": "/api/users/reset"
     },
     {
       "auth": "bearer",
@@ -7001,64 +6965,220 @@
       "path": "/api/v1/vouchers/redeem"
     },
     {
+      "auth": "public",
+      "description": "Authenticate a panel admin and issue a Marzban-compatible bearer token.",
+      "method": "POST",
+      "path": "/mb/api/admin/token"
+    },
+    {
+      "auth": "bearer",
+      "description": "Create a fixed-billing subscription from a Marzban user payload.",
+      "method": "POST",
+      "path": "/mb/api/user"
+    },
+    {
+      "auth": "bearer",
+      "description": "Activate the stored next plan for one compatibility user.",
+      "method": "POST",
+      "path": "/mb/api/user/{username}/active-next"
+    },
+    {
+      "auth": "bearer",
+      "description": "Reset usage for one compatibility user.",
+      "method": "POST",
+      "path": "/mb/api/user/{username}/reset"
+    },
+    {
+      "auth": "bearer",
+      "description": "Rotate subscription credentials and token for one compatibility user.",
+      "method": "POST",
+      "path": "/mb/api/user/{username}/revoke_sub"
+    },
+    {
+      "auth": "bearer",
+      "description": "Reset usage for every compatibility user.",
+      "method": "POST",
+      "path": "/mb/api/users/reset"
+    },
+    {
+      "auth": "public",
+      "description": "Authenticate a panel admin and issue a PasarGuard-compatible bearer token.",
+      "method": "POST",
+      "path": "/pg/api/admin/token"
+    },
+    {
+      "auth": "bearer/apikey",
+      "description": "Create a fixed-billing subscription from a PasarGuard user payload.",
+      "method": "POST",
+      "path": "/pg/api/user"
+    },
+    {
+      "auth": "bearer/apikey",
+      "description": "Activate the stored next plan by ID.",
+      "method": "POST",
+      "path": "/pg/api/user/by-id/{user_id}/active_next"
+    },
+    {
+      "auth": "bearer/apikey",
+      "description": "Reset usage for one compatibility user by ID.",
+      "method": "POST",
+      "path": "/pg/api/user/by-id/{user_id}/reset"
+    },
+    {
+      "auth": "bearer/apikey",
+      "description": "Rotate subscription credentials by ID.",
+      "method": "POST",
+      "path": "/pg/api/user/by-id/{user_id}/revoke_sub"
+    },
+    {
+      "auth": "bearer/apikey",
+      "description": "Activate the stored next plan by username.",
+      "method": "POST",
+      "path": "/pg/api/user/by-username/{username}/active_next"
+    },
+    {
+      "auth": "bearer/apikey",
+      "description": "Reset usage for one compatibility user by username.",
+      "method": "POST",
+      "path": "/pg/api/user/by-username/{username}/reset"
+    },
+    {
+      "auth": "bearer/apikey",
+      "description": "Rotate subscription credentials by username.",
+      "method": "POST",
+      "path": "/pg/api/user/by-username/{username}/revoke_sub"
+    },
+    {
+      "auth": "bearer/apikey",
+      "description": "Reset compatibility HWID entries for one user.",
+      "method": "POST",
+      "path": "/pg/api/user/{user_id}/hwids/reset"
+    },
+    {
+      "auth": "bearer/apikey",
+      "description": "Activate the stored next plan for one compatibility user.",
+      "method": "POST",
+      "path": "/pg/api/user/{username}/active_next"
+    },
+    {
+      "auth": "bearer/apikey",
+      "description": "Reset usage for one compatibility user by username.",
+      "method": "POST",
+      "path": "/pg/api/user/{username}/reset"
+    },
+    {
+      "auth": "bearer/apikey",
+      "description": "Rotate subscription token and proxy metadata for one compatibility user.",
+      "method": "POST",
+      "path": "/pg/api/user/{username}/revoke_sub"
+    },
+    {
+      "auth": "bearer/apikey",
+      "description": "Delete selected compatibility users by numeric ID.",
+      "method": "POST",
+      "path": "/pg/api/users/bulk/delete"
+    },
+    {
+      "auth": "bearer/apikey",
+      "description": "Disable selected compatibility users by numeric ID.",
+      "method": "POST",
+      "path": "/pg/api/users/bulk/disable"
+    },
+    {
+      "auth": "bearer/apikey",
+      "description": "Enable selected compatibility users by numeric ID.",
+      "method": "POST",
+      "path": "/pg/api/users/bulk/enable"
+    },
+    {
+      "auth": "bearer/apikey",
+      "description": "Reset usage for selected compatibility users by numeric ID.",
+      "method": "POST",
+      "path": "/pg/api/users/bulk/reset"
+    },
+    {
+      "auth": "bearer/apikey",
+      "description": "Rotate selected compatibility user subscriptions by numeric ID.",
+      "method": "POST",
+      "path": "/pg/api/users/bulk/revoke_sub"
+    },
+    {
+      "auth": "bearer/apikey",
+      "description": "Reset usage for every compatibility user.",
+      "method": "POST",
+      "path": "/pg/api/users/reset"
+    },
+    {
+      "auth": "bearer",
+      "description": "Modify one compatibility user and update fixed quota #0 in place.",
+      "method": "PUT",
+      "path": "/mb/api/user/{username}"
+    },
+    {
+      "auth": "bearer",
+      "description": "Assign one compatibility user to another panel admin.",
+      "method": "PUT",
+      "path": "/mb/api/user/{username}/set-owner"
+    },
+    {
       "auth": "bearer/apikey",
       "description": "Modify one compatibility user by numeric ID.",
       "method": "PUT",
-      "path": "/api/user/by-id/{user_id}"
+      "path": "/pg/api/user/by-id/{user_id}"
     },
     {
       "auth": "bearer/apikey",
       "description": "Enable or disable one compatibility user by ID.",
       "method": "PUT",
-      "path": "/api/user/by-id/{user_id}/disabled"
+      "path": "/pg/api/user/by-id/{user_id}/disabled"
     },
     {
       "auth": "bearer/apikey",
       "description": "Assign one compatibility user to another panel admin by ID.",
       "method": "PUT",
-      "path": "/api/user/by-id/{user_id}/set_owner"
+      "path": "/pg/api/user/by-id/{user_id}/set_owner"
     },
     {
       "auth": "bearer/apikey",
       "description": "Modify one compatibility user by username.",
       "method": "PUT",
-      "path": "/api/user/by-username/{username}"
+      "path": "/pg/api/user/by-username/{username}"
     },
     {
       "auth": "bearer/apikey",
       "description": "Enable or disable one compatibility user by username.",
       "method": "PUT",
-      "path": "/api/user/by-username/{username}/disabled"
+      "path": "/pg/api/user/by-username/{username}/disabled"
     },
     {
       "auth": "bearer/apikey",
       "description": "Assign one compatibility user to another panel admin.",
       "method": "PUT",
-      "path": "/api/user/by-username/{username}/set_owner"
+      "path": "/pg/api/user/by-username/{username}/set_owner"
     },
     {
       "auth": "bearer/apikey",
       "description": "Modify one compatibility user and update fixed quota #0 in place.",
       "method": "PUT",
-      "path": "/api/user/{username}"
+      "path": "/pg/api/user/{username}"
     },
     {
       "auth": "bearer/apikey",
       "description": "Enable or disable one compatibility user by username.",
       "method": "PUT",
-      "path": "/api/user/{username}/disabled"
+      "path": "/pg/api/user/{username}/disabled"
     },
     {
       "auth": "bearer/apikey",
       "description": "Assign one compatibility user to another panel admin.",
       "method": "PUT",
-      "path": "/api/user/{username}/set_owner"
+      "path": "/pg/api/user/{username}/set_owner"
     },
     {
       "auth": "bearer/apikey",
       "description": "Assign selected compatibility users to another panel admin.",
       "method": "PUT",
-      "path": "/api/users/bulk/set_owner"
+      "path": "/pg/api/users/bulk/set_owner"
     }
   ],
   "scopes": [

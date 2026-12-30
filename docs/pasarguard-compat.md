@@ -1,6 +1,6 @@
 # PasarGuard v5.6.0 compatibility facade
 
-<!-- pasarguard-contract: e735bad83e7479db8aa85779d585026cbcca9af89550ae7e660d070ac27df890 -->
+<!-- pasarguard-contract: aa3c4994739d7477c46c6619d644bc8cb6880b797b1c1c702b084208f47ab58d -->
 
 Status: **frozen**. The facade in `src/panel/api/pasarguard` implements a bounded
 subset of the PasarGuard v5.6.0 HTTP API used by current seller bots (including
