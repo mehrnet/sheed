@@ -122,6 +122,7 @@ svg { flex: none; }
   z-index: 2; display: inline-flex; align-items: center; gap: 0.625rem;
   border: 0; background: transparent; color: var(--text); padding: 0;
 }
+.brand:active:not(:disabled) { transform: translateY(calc(-50% + 0.0625rem)); }
 .brand.large { gap: 0.75rem; }
 .brand-mark {
   width: 2.125rem; height: 2.125rem; display: grid; place-items: center; flex: none;
