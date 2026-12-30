@@ -147,7 +147,6 @@ const GUIDE_LINKS: &[(&str, &str)] = &[
     ("compatibility", "Compatibility facades"),
     ("page-templates", "Subscription templates"),
     ("endpoints", "HTTP endpoints"),
-    ("actions", "Action catalog"),
     ("errors", "Errors and replay"),
 ];
 
@@ -161,7 +160,6 @@ const DOCS_CSS: &str = r##"
   --bg-glow-2: rgba(232, 121, 249, 0.09);
   --panel: #ffffff;
   --panel-2: #f0eff8;
-  --panel-3: #e9e8f4;
   --text: #161624;
   --muted: #61637a;
   --faint: #8688a0;
@@ -177,8 +175,6 @@ const DOCS_CSS: &str = r##"
   --code-line: rgba(255, 255, 255, 0.09);
   --ok: #0f8a5f;
   --ok-soft: rgba(15, 138, 95, 0.1);
-  --warn: #9a6700;
-  --warn-soft: rgba(154, 103, 0, 0.1);
   --danger: #c0354a;
   --danger-soft: rgba(192, 53, 74, 0.1);
   --shadow: 0 1.25rem 3.5rem rgba(23, 22, 42, 0.1);
@@ -193,7 +189,6 @@ const DOCS_CSS: &str = r##"
     --bg-glow-2: rgba(232, 121, 249, 0.1);
     --panel: #10141e;
     --panel-2: #171c29;
-    --panel-3: #1d2434;
     --text: #f2f0fa;
     --muted: #9ea2b8;
     --faint: #7e839a;
@@ -209,12 +204,10 @@ const DOCS_CSS: &str = r##"
     --code-line: rgba(255, 255, 255, 0.07);
     --ok: #4ade80;
     --ok-soft: rgba(74, 222, 128, 0.12);
-    --warn: #facc15;
-    --warn-soft: rgba(250, 204, 21, 0.12);
     --danger: #fb7185;
     --danger-soft: rgba(251, 113, 133, 0.12);
     --shadow: 0 1.5rem 4rem rgba(0, 0, 0, 0.45);
-    --sidebar: rgba(16, 20, 30, 0.88);
+    --sidebar: rgba(16, 20, 30, 0.94);
   }
 }
 * { box-sizing: border-box; }
@@ -229,6 +222,7 @@ body {
     var(--bg);
   -webkit-font-smoothing: antialiased;
 }
+[hidden] { display: none !important; }
 a { color: var(--accent); text-decoration-thickness: 0.08em; text-underline-offset: 0.18em; }
 a:hover { color: var(--accent-3); }
 button { font: inherit; }
@@ -248,44 +242,65 @@ pre {
   border: 1px solid var(--code-line);
   border-radius: 0.85rem;
   padding: 0.9rem 1rem;
-  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  overflow-x: hidden;
   font-size: 0.79rem;
-  line-height: 1.55;
+  line-height: 1.6;
 }
-pre code { background: transparent; border: 0; padding: 0; color: inherit; font-size: inherit; }
+pre code { background: transparent; border: 0; padding: 0; color: inherit; font-size: inherit; white-space: inherit; }
+.tok-key { color: #c4b5fd; }
+.tok-str { color: #86efac; }
+.tok-num, .tok-bool { color: #fcd34d; }
+.tok-cmd { color: #f0abfc; font-weight: 700; }
+.tok-flag { color: #93c5fd; }
+.tok-url { color: #a5b4fc; }
+.tok-comment { color: #7f8aa3; font-style: italic; }
+.tok-header { color: #f0abfc; font-weight: 700; }
+@media (prefers-color-scheme: light) {
+  .tok-key { color: #6d28d9; }
+  .tok-str { color: #15803d; }
+  .tok-num, .tok-bool { color: #b45309; }
+  .tok-cmd { color: #a21caf; }
+  .tok-flag { color: #1d4ed8; }
+  .tok-url { color: #4338ca; }
+  .tok-comment { color: #6b7280; }
+  .tok-header { color: #a21caf; }
+}
 h1, h2, h3, h4 { line-height: 1.16; letter-spacing: -0.025em; }
 h1 { margin: 0.45rem 0 0.75rem; font-size: clamp(2.25rem, 5vw, 3.7rem); letter-spacing: -0.055em; }
-h2 { margin: 2.6rem 0 0.95rem; font-size: clamp(1.35rem, 2.4vw, 1.8rem); }
-h3 { margin: 1.5rem 0 0.6rem; font-size: 1.08rem; }
+h2 { margin: 2rem 0 0.9rem; font-size: clamp(1.35rem, 2.4vw, 1.8rem); }
+h3 { margin: 1.4rem 0 0.55rem; font-size: 1.05rem; }
 p { margin: 0.65rem 0; }
 ul { margin: 0.65rem 0; padding-left: 1.25rem; }
 li { margin: 0.35rem 0; }
-.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; }
 .skip-link {
   position: fixed; left: 0.75rem; top: -4rem; z-index: 100;
   background: var(--panel); border: 1px solid var(--line-strong); border-radius: 0.6rem;
   padding: 0.55rem 0.75rem; box-shadow: var(--shadow);
 }
 .skip-link:focus { top: 0.75rem; }
-.app-shell {
-  display: grid;
-  grid-template-columns: 17.5rem minmax(0, 1fr) 15.5rem;
-  min-height: 100vh;
+.app-shell { display: grid; grid-template-columns: 17.5rem minmax(0, 1fr); min-height: 100vh; }
+.sidebar { background: var(--sidebar); backdrop-filter: blur(1.1rem); z-index: 30; }
+.left-sidebar {
+  position: sticky; top: 0; height: 100vh; min-height: 0;
+  display: flex; flex-direction: column; overflow: hidden;
+  border-right: 1px solid var(--line);
 }
-.sidebar {
-  position: sticky; top: 0; height: 100vh; overflow: auto;
-  background: var(--sidebar);
-  backdrop-filter: blur(1.1rem);
-  z-index: 30;
+.sidebar-head {
+  flex: none; display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;
+  padding: 1rem 0.9rem 0.85rem; border-bottom: 1px solid var(--line); background: var(--panel);
 }
-.left-sidebar { border-right: 1px solid var(--line); padding: 1.1rem 0.9rem 1.5rem; }
-.right-sidebar { border-left: 1px solid var(--line); padding: 1.35rem 1rem 2rem; }
-.sidebar-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-bottom: 1.2rem; }
-.brand {
-  display: inline-flex; align-items: center; gap: 0.7rem;
-  color: var(--text); text-decoration: none; border-radius: 0.85rem; padding: 0.3rem;
+.sidebar-scroll {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+  padding: 0.45rem 0.9rem 1rem; scrollbar-gutter: stable;
 }
-.brand:hover { color: var(--text); background: var(--accent-soft); }
+.sidebar-foot {
+  flex: none; display: flex; flex-direction: column; gap: 0.25rem;
+  padding: 0.85rem 0.9rem 1rem; border-top: 1px solid var(--line); background: var(--panel);
+}
+.brand { display: inline-flex; align-items: center; gap: 0.7rem; color: var(--text); padding: 0.25rem; }
 .brand-svg { width: 2.35rem; height: 2.35rem; display: block; flex: none; filter: drop-shadow(0 0.35rem 0.7rem rgba(79, 70, 229, 0.25)); }
 .brand-copy { display: flex; flex-direction: column; line-height: 1.15; }
 .brand-copy strong { font-size: 1rem; letter-spacing: 0.04em; }
@@ -296,8 +311,8 @@ li { margin: 0.35rem 0; }
   border: 1px solid var(--line); background: var(--panel); color: var(--text);
 }
 .side-label {
-  margin: 1rem 0.55rem 0.4rem;
-  color: var(--faint); font-size: 0.67rem; font-weight: 700;
+  margin: 0.85rem 0.55rem 0.35rem;
+  color: var(--faint); font-size: 0.66rem; font-weight: 700;
   letter-spacing: 0.13em; text-transform: uppercase;
 }
 .side-link {
@@ -309,13 +324,8 @@ li { margin: 0.35rem 0; }
 .side-link:hover { color: var(--text); background: var(--accent-soft); }
 .side-link.is-active { color: var(--accent); background: var(--accent-soft); font-weight: 650; }
 .side-link .count { color: var(--faint); font-size: 0.68rem; font-variant-numeric: tabular-nums; }
-.sidebar-foot { display: grid; gap: 0.35rem; margin-top: 1.5rem; padding: 0.9rem 0.55rem 0; border-top: 1px solid var(--line); }
 .sidebar-foot a { color: var(--muted); font-size: 0.78rem; text-decoration: none; }
 .sidebar-foot a:hover { color: var(--accent); }
-.quick-facts { margin-top: 1.25rem; padding: 0.85rem; border: 1px solid var(--line); border-radius: 0.85rem; background: var(--panel); }
-.quick-facts dl { margin: 0; display: grid; gap: 0.45rem; font-size: 0.75rem; }
-.quick-facts dt { color: var(--faint); text-transform: uppercase; letter-spacing: 0.08em; font-size: 0.61rem; font-weight: 700; }
-.quick-facts dd { margin: 0; color: var(--muted); }
 .main-column { min-width: 0; }
 .topbar {
   position: sticky; top: 0; z-index: 20;
@@ -327,21 +337,23 @@ li { margin: 0.35rem 0; }
 }
 .topbar-title { font-weight: 700; letter-spacing: -0.01em; }
 .topbar-meta { color: var(--muted); font-size: 0.78rem; }
-.topbar-links { margin-left: auto; display: flex; gap: 0.55rem; align-items: center; }
-.topbar-links a {
-  border: 1px solid var(--line); border-radius: 999px; padding: 0.28rem 0.68rem;
-  background: var(--panel); color: var(--muted); text-decoration: none; font-size: 0.76rem;
-}
-.topbar-links a:hover { color: var(--accent); border-color: var(--accent-2); }
-.content { width: min(100%, 74rem); margin: 0 auto; padding: 2.4rem clamp(1rem, 3vw, 3rem) 5rem; }
-.hero { padding: 0.5rem 0 1.4rem; }
+.content { width: min(100%, 74rem); margin: 0 auto; padding: 2.2rem clamp(1rem, 3vw, 3rem) 5rem; }
+.hero { padding: 0.4rem 0 1.2rem; }
 .eyebrow { color: var(--accent); font-size: 0.72rem; font-weight: 750; letter-spacing: 0.16em; text-transform: uppercase; }
-.lede { margin: 0.75rem 0 1rem; max-width: 60rem; color: var(--muted); font-size: 1.08rem; }
-.hero-stats { display: flex; flex-wrap: wrap; gap: 0.55rem; margin-top: 0.9rem; }
+.lede { margin: 0.75rem 0 1rem; max-width: 60rem; color: var(--muted); font-size: 1.06rem; }
+.hero-links { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; margin-top: 0.9rem; }
+.hero-link {
+  display: inline-flex; align-items: center; gap: 0.35rem;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
+  border-radius: 999px; padding: 0.32rem 0.75rem; background: var(--panel);
+  color: var(--accent); text-decoration: none; font-size: 0.78rem; font-weight: 650;
+}
+.hero-link:hover { background: var(--accent-soft); }
+.hero-stats { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.85rem; }
 .stat {
-  display: inline-flex; align-items: center; gap: 0.38rem;
-  border: 1px solid var(--line); border-radius: 999px; padding: 0.28rem 0.7rem;
-  background: var(--panel); color: var(--muted); font-size: 0.76rem;
+  display: inline-flex; align-items: center; gap: 0.35rem;
+  border: 1px solid var(--line); border-radius: 999px; padding: 0.25rem 0.65rem;
+  background: var(--panel); color: var(--muted); font-size: 0.74rem;
 }
 .stat strong { color: var(--text); }
 .note {
@@ -365,8 +377,8 @@ th, td { text-align: left; vertical-align: top; padding: 0.65rem 0.75rem; border
 tr:last-child td { border-bottom: 0; }
 th { color: var(--faint); font-size: 0.66rem; font-weight: 750; letter-spacing: 0.09em; text-transform: uppercase; background: var(--panel-2); }
 .section-lead { color: var(--muted); max-width: 58rem; }
-.catalog-section { margin-top: 2rem; }
-.section-heading { display: flex; align-items: center; gap: 0.65rem; margin: 2.4rem 0 0.9rem; }
+.catalog-section { margin-top: 1.25rem; }
+.section-heading { display: flex; align-items: center; gap: 0.65rem; margin: 1.75rem 0 0.85rem; }
 .section-heading h2 { margin: 0; }
 .section-heading .count {
   color: var(--muted); font-size: 0.72rem; border: 1px solid var(--line);
@@ -376,7 +388,6 @@ th { color: var(--faint); font-size: 0.66rem; font-weight: 750; letter-spacing: 
   display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
   margin: 1rem 0; border: 1px solid var(--line); border-radius: 1.1rem;
   overflow: hidden; background: var(--panel); box-shadow: 0 0.55rem 1.8rem rgba(23, 22, 42, 0.05);
-  scroll-margin-top: 4.8rem;
 }
 .action-main { min-width: 0; padding: 1.15rem 1.2rem; border-right: 1px solid var(--line); }
 .action-code { min-width: 0; padding: 1.05rem; background: color-mix(in srgb, var(--panel-2) 55%, var(--panel)); }
@@ -425,7 +436,6 @@ th { color: var(--faint); font-size: 0.66rem; font-weight: 750; letter-spacing: 
 .tab-button:hover { color: var(--text); }
 .tab-button[aria-selected="true"] { color: var(--accent-ink); background: linear-gradient(135deg, var(--accent), var(--accent-3)); }
 .tab-panel { margin-top: 0.75rem; }
-.tab-panel[hidden] { display: none; }
 .request-bar { display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; margin-bottom: 0.55rem; font-size: 0.76rem; }
 .request-bar code { background: transparent; border: 0; padding: 0; color: var(--text); }
 .response-head { display: flex; align-items: center; gap: 0.45rem; margin-bottom: 0.55rem; color: var(--muted); font-size: 0.78rem; }
@@ -433,7 +443,6 @@ th { color: var(--faint); font-size: 0.66rem; font-weight: 750; letter-spacing: 
 .anchor { scroll-margin-top: 5rem; }
 @media (max-width: 1180px) {
   .app-shell { grid-template-columns: 16rem minmax(0, 1fr); }
-  .right-sidebar { display: none; }
 }
 @media (max-width: 860px) {
   .app-shell { grid-template-columns: minmax(0, 1fr); }
@@ -447,12 +456,11 @@ th { color: var(--faint); font-size: 0.66rem; font-weight: 750; letter-spacing: 
   .topbar-meta { display: none; }
   .action-card { grid-template-columns: minmax(0, 1fr); }
   .action-main { border-right: 0; border-bottom: 1px solid var(--line); }
-  .content { padding-top: 1.6rem; }
+  .content { padding-top: 1.5rem; }
 }
 @media (max-width: 560px) {
   .topbar { padding: 0.5rem 0.85rem; }
-  .topbar-links a { padding: 0.24rem 0.5rem; }
-  .content { padding: 1.2rem 0.85rem 3rem; }
+  .content { padding: 1.15rem 0.85rem 3rem; }
   th, td { padding: 0.5rem 0.45rem; }
 }
 "##;
@@ -462,7 +470,52 @@ const DOCS_JS: &str = r##"
   const body = document.body;
   const toggle = document.querySelector('[data-menu-toggle]');
   const close = document.querySelector('[data-menu-close]');
+  const title = document.querySelector('[data-section-title]');
   const setOpen = (open) => body.classList.toggle('sidebar-open', open);
+  const sections = [...document.querySelectorAll('[data-doc-section]')];
+  const links = [...document.querySelectorAll('.left-sidebar .side-link[href^="#"]')];
+  const showSection = (requested) => {
+    const requestedId = (requested || location.hash || '#overview').replace(/^#/, '');
+    const candidate = document.getElementById(requestedId);
+    const target = candidate && candidate.matches('[data-doc-section]') ? candidate : document.getElementById('overview');
+    if (!target) return;
+    sections.forEach((section) => {
+      const active = section === target;
+      section.hidden = !active;
+      section.classList.toggle('is-active', active);
+    });
+    let activeLabel = 'API documentation';
+    links.forEach((link) => {
+      const active = link.getAttribute('href') === `#${target.id}`;
+      link.classList.toggle('is-active', active);
+      if (active) {
+        link.setAttribute('aria-current', 'page');
+        activeLabel = link.dataset.title || link.textContent.trim();
+      } else {
+        link.removeAttribute('aria-current');
+      }
+    });
+    if (title) title.textContent = activeLabel;
+    setOpen(false);
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  };
+  const navigate = (href) => {
+    if (location.hash !== href) history.pushState(null, '', href);
+    showSection(href);
+  };
+  links.forEach((link) => {
+    link.addEventListener('click', (event) => {
+      event.preventDefault();
+      navigate(link.getAttribute('href'));
+    });
+  });
+  const syncLocation = () => {
+    const id = location.hash.replace(/^#/, '');
+    const target = id ? document.getElementById(id) : null;
+    if (!target || target.matches('[data-doc-section]')) showSection(location.hash);
+  };
+  window.addEventListener('popstate', syncLocation);
+  window.addEventListener('hashchange', syncLocation);
   toggle?.addEventListener('click', () => setOpen(!body.classList.contains('sidebar-open')));
   close?.addEventListener('click', () => setOpen(false));
   document.addEventListener('click', (event) => {
@@ -499,17 +552,45 @@ const DOCS_JS: &str = r##"
     });
     select(buttons[0]?.dataset.tab ?? 'request');
   });
-  const links = [...document.querySelectorAll('.left-sidebar .side-link[href^="#"]')];
-  const targets = links.map((link) => document.querySelector(link.getAttribute('href'))).filter(Boolean);
-  if (links.length && targets.length && 'IntersectionObserver' in window) {
-    const observer = new IntersectionObserver((entries) => {
-      entries.forEach((entry) => {
-        if (!entry.isIntersecting) return;
-        links.forEach((link) => link.classList.toggle('is-active', link.getAttribute('href') === `#${entry.target.id}`));
-      });
-    }, { rootMargin: '-15% 0px -75% 0px', threshold: 0 });
-    targets.forEach((target) => observer.observe(target));
-  }
+
+  const esc = (value) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const highlight = (text, regex, classify) => {
+    let out = '';
+    let last = 0;
+    for (const match of text.matchAll(regex)) {
+      if (match.index < last) continue;
+      out += esc(text.slice(last, match.index));
+      out += `<span class="${classify(match)}">${esc(match[0])}</span>`;
+      last = match.index + match[0].length;
+    }
+    return out + esc(text.slice(last));
+  };
+  const jsonRe = /("(?:\\.|[^"\\])*")(?=\s*:)|("(?:\\.|[^"\\])*")|\b(true|false|null)\b|(-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)/g;
+  const highlightJson = (text) => highlight(text, jsonRe, (m) => m[1] ? 'tok-key' : m[2] ? 'tok-str' : m[3] ? 'tok-bool' : 'tok-num');
+  const shellRe = /("(?:\\.|[^"\\])*"|'[^']*')|(https?:\/\/[^\s'"]+)|\b(curl|sheed-panel|sheed-node)\b|(--?[A-Za-z][\w-]*)/g;
+  const highlightShell = (text) => highlight(text, shellRe, (m) => m[1] ? 'tok-str' : m[2] ? 'tok-url' : m[3] ? 'tok-cmd' : 'tok-flag');
+  const iniRe = /(^[ \t]*#.*$)|(^[ \t]*\[[^\]\n]+\])|(^[ \t]*[A-Za-z0-9_.-]+(?=\s*=))|("[^"\n]*")/gm;
+  const highlightIni = (text) => highlight(text, iniRe, (m) => m[1] ? 'tok-comment' : m[2] ? 'tok-header' : m[3] ? 'tok-key' : 'tok-str');
+  const detectLanguage = (pre) => {
+    const explicit = pre.getAttribute('data-lang');
+    if (explicit) return explicit;
+    const text = pre.textContent.trim();
+    if (/^[\[{]\s*["\]}\d-]/.test(text)) return 'json';
+    if (/^\s*curl\b/.test(text)) return 'shell';
+    if (/^\[[A-Za-z0-9_.-]+\]/m.test(text) || /(^|\n)\s*[A-Za-z0-9_.-]+\s*=/.test(text)) return 'ini';
+    return 'text';
+  };
+  document.querySelectorAll('pre').forEach((pre) => {
+    const text = pre.textContent;
+    const language = detectLanguage(pre);
+    if (language === 'json') pre.innerHTML = highlightJson(text);
+    else if (language === 'shell') pre.innerHTML = highlightShell(text);
+    else if (language === 'ini') pre.innerHTML = highlightIni(text);
+    pre.dataset.lang = language;
+    pre.classList.add('highlighted');
+  });
+
+  showSection(location.hash);
 })();
 "##;
 
@@ -556,7 +637,6 @@ pub fn render_html() -> String {
 </div>
 "##,
     );
-    render_right_sidebar(&mut out, &specs);
     out.push_str(
         r##"</div>
 <script>"##,
@@ -569,39 +649,43 @@ pub fn render_html() -> String {
 fn render_left_sidebar(out: &mut String, specs: &[ActionSpec]) {
     out.push_str(
         r##"<aside class="sidebar left-sidebar" id="sidebar" aria-label="Documentation navigation">
-<div class="sidebar-head"><a class="brand" href="/">"##,
+<div class="sidebar-head"><div class="brand">"##,
     );
     out.push_str(WRENCH_LOGO_SVG);
     out.push_str(
-        r##"<span class="brand-copy"><strong>sheed</strong><small>API docs</small></span></a><button type="button" class="sidebar-close" data-menu-close aria-label="Close navigation">&times;</button></div>
-<nav class="side-nav">
+        r##"<span class="brand-copy"><strong>sheed</strong><small>API docs</small></span></div><button type="button" class="sidebar-close" data-menu-close aria-label="Close navigation">&times;</button></div>
+<div class="sidebar-scroll"><nav class="side-nav">
 <p class="side-label">Guide</p>
 "##,
     );
     for (id, title) in GUIDE_LINKS {
         let _ = writeln!(
             out,
-            "<a class=\"side-link\" href=\"#{}\">{}</a>",
+            "<a class=\"side-link\" href=\"#{}\" data-title=\"{}\">{}</a>",
             escape(id),
+            escape(title),
             escape(title)
         );
     }
     out.push_str("<p class=\"side-label\">Action catalog</p>\n");
     for category in categories(specs) {
+        let title = category_title(&category);
         let count = specs
             .iter()
             .filter(|action| action.category == category)
             .count();
         let _ = writeln!(
             out,
-            "<a class=\"side-link\" href=\"#category-{}\"><span>{}</span><span class=\"count\">{count}</span></a>",
+            "<a class=\"side-link\" href=\"#category-{}\" data-title=\"{}\"><span>{}</span><span class=\"count\">{count}</span></a>",
             escape(&anchor(&category)),
-            escape(&category_title(&category))
+            escape(&title),
+            escape(&title)
         );
     }
     out.push_str(
         r##"</nav>
-<div class="sidebar-foot"><a href="/api/v1/docs">Machine-readable JSON</a><a href="/">Open sheed panel</a></div>
+</div>
+<div class="sidebar-foot"><a href="https://github.com/mehrnet/sheed" target="_blank" rel="noreferrer">GitHub source</a></div>
 </aside>
 "##,
     );
@@ -609,7 +693,7 @@ fn render_left_sidebar(out: &mut String, specs: &[ActionSpec]) {
 
 fn render_topbar(out: &mut String) {
     out.push_str(
-        r##"<header class="topbar"><button type="button" class="menu-button" data-menu-toggle aria-label="Open navigation">&#9776;</button><span class="topbar-title">API documentation</span><span class="topbar-meta">Native + compatibility facades</span><div class="topbar-links"><a href="/api/v1/docs">JSON</a><a href="/docs">Reload</a><a href="/">Panel</a></div></header>
+        r##"<header class="topbar"><button type="button" class="menu-button" data-menu-toggle aria-label="Open navigation">&#9776;</button><span class="topbar-title" data-section-title>API documentation</span><span class="topbar-meta">Native + compatibility facades</span></header>
 "##,
     );
 }
@@ -617,11 +701,12 @@ fn render_topbar(out: &mut String) {
 fn render_hero(out: &mut String, specs: &[ActionSpec]) {
     let _ = write!(
         out,
-        r##"<section class="hero anchor" id="overview">
+        r##"<section class="hero anchor" id="overview" data-doc-section>
 <p class="eyebrow">sheed developer reference</p>
 <h1>Panel management API</h1>
 <p class="lede">One permission-aware action contract for subscriptions, quotas, nodes, inbounds, outbounds, accounts, logs, backups, and the panel itself. The manifest is the source of truth: the CLI and web UI render exactly what this page documents.</p>
 <div class="note"><strong>Base URL:</strong> <code>https://&lt;panel-host&gt;</code>. All action endpoints use bearer authentication and JSON bodies. Unknown fields are rejected; missing required fields return <code>400</code>.</div>
+<div class="hero-links"><a class="hero-link" href="/api/v1/docs">OpenAPI document</a></div>
 <div class="hero-stats"><span class="stat"><strong>{}</strong> actions</span><span class="stat"><strong>{}</strong> documented endpoints</span><span class="stat"><strong>/api/v1</strong> native API</span><span class="stat"><strong>/mb</strong> Marzban</span><span class="stat"><strong>/pg</strong> PasarGuard</span></div>
 </section>
 "##,
@@ -632,7 +717,7 @@ fn render_hero(out: &mut String, specs: &[ActionSpec]) {
 
 fn render_guide_sections(out: &mut String) {
     out.push_str(
-        r##"<section class="guide-section" id="base-paths">
+        r##"<section class="guide-section doc-section" id="base-paths" data-doc-section>
 <h2 class="anchor">Panel and subscription base paths</h2>
 <p class="section-lead">The panel base path and the subscription base path are independent settings:</p>
 <div class="table-wrap"><table><thead><tr><th>Concept</th><th>Setting</th><th>Example</th><th>Result</th></tr></thead><tbody>
@@ -645,7 +730,7 @@ sub_base_path = "sub/"                     # -&gt; https://panel.example/sub/&lt
 <p class="small muted">Change <code>sub_base_path</code> (for example to <code>links/</code>) without moving the panel. The subscription base path is resolved against the origin of <code>public_url</code>, and all facades return absolute subscription URLs using it. The legacy <code>/sub/&lt;token&gt;</code> route remains accepted as an alias when a custom subscription base path is configured.</p>
 </section>
 
-<section class="guide-section" id="auth">
+<section class="guide-section doc-section" id="auth" data-doc-section>
 <h2 class="anchor">Authentication</h2>
 <div class="grid">
 <div class="card"><h3>1. Sign in</h3><p class="small muted">Exchange a panel username and password. The raw token is returned once.</p><pre>curl -sS https://panel.example/api/v1/auth/login \
@@ -658,7 +743,7 @@ sub_base_path = "sub/"                     # -&gt; https://panel.example/sub/&lt
 <p class="small muted">The first owner is created locally with <code>sheed-panel -C /srv/sheed/panel setup --username root</code>. There is no remote owner-creation endpoint.</p>
 </section>
 
-<section class="guide-section" id="scopes">
+<section class="guide-section doc-section" id="scopes" data-doc-section>
 <h2 class="anchor">Owner and admin accounts</h2>
 <div class="table-wrap"><table><thead><tr><th>Account</th><th>Access</th></tr></thead><tbody>
 <tr><td><code>owner</code></td><td>Superuser with <code>*</code>. Exactly one owner exists.</td></tr>
@@ -689,7 +774,7 @@ sub_base_path = "sub/"                     # -&gt; https://panel.example/sub/&lt
 <p class="small muted">Actions require every listed permission. The manifest hides actions the principal cannot execute. Subscription scopes can be <strong>all-data</strong> or <strong>own-data</strong>; own-data limits an admin or API key to subscriptions whose <code>managed_by</code> is that admin. A scoped admin can only grant scopes it already holds, and cannot modify the owner or a more-privileged admin.</p>
 </section>
 
-<section class="guide-section" id="compatibility">
+<section class="guide-section doc-section" id="compatibility" data-doc-section>
 <h2 class="anchor">Marzban and PasarGuard compatibility facades</h2>
 <p class="section-lead">sheed exposes one native API and two frozen compatibility projections over the same subscriptions and billing ledger. Compatibility facades are translation layers, not second panels: they do not keep separate users, quotas, or access data.</p>
 <div class="table-wrap"><table><thead><tr><th>Surface</th><th>Base prefix</th><th>Authentication and purpose</th></tr></thead><tbody>
@@ -717,7 +802,7 @@ sub_base_path = "sub/"                     # -&gt; https://panel.example/sub/&lt
 </ul>
 </section>
 
-<section class="guide-section" id="page-templates">
+<section class="guide-section doc-section" id="page-templates" data-doc-section>
 <h2 class="anchor">Subscription page templates</h2>
 <p>The public subscription URL serves the built-in SolidJS page unless an admin selects a custom template. The effective page is resolved as <strong>per-user override → admin-wide default → built-in page</strong>. Settings are merged in the same order, with per-user keys overriding default keys.</p>
 <ul>
@@ -737,7 +822,7 @@ sub_base_path = "sub/"                     # -&gt; https://panel.example/sub/&lt
 
 fn render_endpoints(out: &mut String) {
     out.push_str(
-        r##"<section class="guide-section" id="endpoints">
+        r##"<section class="guide-section doc-section" id="endpoints" data-doc-section>
 <h2 class="anchor">HTTP endpoints</h2>
 <div class="table-wrap"><table><thead><tr><th>Method</th><th>Path</th><th>Auth</th><th>Purpose</th></tr></thead><tbody>
 "##,
@@ -761,14 +846,6 @@ fn render_endpoints(out: &mut String) {
 }
 
 fn render_catalog(out: &mut String, specs: &[ActionSpec]) {
-    let _ = write!(
-        out,
-        r##"<section id="actions">
-<div class="section-heading"><h2 class="anchor">Action catalog</h2><span class="count">{} actions</span></div>
-<p class="section-lead">Every card pairs the permission and field contract on the left with tabbed request and response examples on the right.</p>
-"##,
-        specs.len()
-    );
     for category in categories(specs) {
         let category_actions: Vec<&ActionSpec> = specs
             .iter()
@@ -780,7 +857,7 @@ fn render_catalog(out: &mut String, specs: &[ActionSpec]) {
         let category_anchor = anchor(&category);
         let _ = writeln!(
             out,
-            "<section class=\"catalog-section anchor\" id=\"category-{}\"><div class=\"section-heading\"><h2>{}</h2><span class=\"count\">{} actions</span></div>",
+            "<section class=\"catalog-section doc-section anchor\" id=\"category-{}\" data-doc-section><div class=\"section-heading\"><h2>{}</h2><span class=\"count\">{} actions</span></div>",
             escape(&category_anchor),
             escape(&category_title(&category)),
             category_actions.len()
@@ -790,52 +867,17 @@ fn render_catalog(out: &mut String, specs: &[ActionSpec]) {
         }
         out.push_str("</section>\n");
     }
-    out.push_str("</section>\n");
 }
 
 fn render_errors(out: &mut String) {
     out.push_str(
-        r##"<section class="guide-section" id="errors">
+        r##"<section class="guide-section doc-section" id="errors" data-doc-section>
 <h2 class="anchor">Errors and replay</h2>
 <div class="note"><strong>Status codes:</strong> <code>400</code> validation, <code>401</code> missing or invalid bearer token, <code>403</code> missing permission, <code>404</code> missing resource, <code>409</code> conflict, <code>429</code> too many concurrent actions, <code>503</code> detached control server.</div>
 <p>Mutating actions accept an <code>Idempotency-Key</code> header; a retry with the same key returns the cached result. Reusing a key for a different action returns <code>409</code>.</p>
 <pre>{ "error": { "code": "bad_request", "message": "human-readable explanation" } }</pre>
-<p class="small muted">Generated from the live action manifest. Machine-readable version: <a href="/api/v1/docs">/api/v1/docs</a>.</p>
 </section>
 "##,
-    );
-}
-
-fn render_right_sidebar(out: &mut String, specs: &[ActionSpec]) {
-    out.push_str(
-        r##"<aside class="sidebar right-sidebar" aria-label="On this page">
-<p class="side-label">On this page</p>
-<nav class="side-nav">
-"##,
-    );
-    for (id, title) in GUIDE_LINKS {
-        let _ = writeln!(
-            out,
-            "<a class=\"side-link\" href=\"#{}\">{}</a>",
-            escape(id),
-            escape(title)
-        );
-    }
-    out.push_str(
-        r##"</nav>
-<div class="quick-facts"><dl>
-<dt>Base URL</dt><dd><code>https://&lt;panel-host&gt;</code></dd>
-<dt>Auth</dt><dd><code>Authorization: Bearer &lt;token&gt;</code></dd>
-<dt>Native API</dt><dd><code>/api/v1</code></dd>
-<dt>Marzban</dt><dd><code>/mb/api/...</code></dd>
-<dt>PasarGuard</dt><dd><code>/pg/api/...</code></dd>
-</dl></div>
-"##,
-    );
-    let _ = writeln!(
-        out,
-        "<p class=\"small muted\" style=\"margin-top:1rem\">{count} actions documented.</p>\n</aside>\n",
-        count = specs.len()
     );
 }
 
@@ -954,12 +996,12 @@ fn render_action(out: &mut String, action: &ActionSpec) {
 </div>
 <div class="tab-panel is-active" role="tabpanel" data-panel="request">
 <div class="request-bar"><span class="method">{method}</span><code>{path}</code></div>
-<pre>{curl}</pre>
+<pre data-lang="shell">{curl}</pre>
 </div>
 <div class="tab-panel" role="tabpanel" data-panel="response" hidden>
 <div class="response-head"><span class="status-pill">200 OK</span><span>{result}</span></div>
 <p class="small muted">Illustrative success shape; the exact payload follows the action result described on the left.</p>
-<pre>{response}</pre>
+<pre data-lang="json">{response}</pre>
 </div>
 </div>
 </div>
@@ -1183,13 +1225,24 @@ mod tests {
         assert!(html.contains("sub_base_path"));
         assert!(html.contains("Access Group"));
         assert!(html.contains("left-sidebar"));
-        assert!(html.contains("right-sidebar"));
+        assert!(html.contains("sidebar-scroll"));
+        assert!(!html.contains("right-sidebar"));
+        assert!(!html.contains("On this page"));
+        assert!(!html.contains("Open sheed panel"));
+        assert!(!html.contains("href=\"/\""));
         assert!(html.contains("rel=\"icon\""));
+        assert!(html.contains("href=\"/favicon.svg\""));
         assert!(html.contains("brand-svg"));
+        assert!(html.contains("https://github.com/mehrnet/sheed"));
+        assert!(html.contains("OpenAPI document"));
+        assert!(html.contains("data-doc-section"));
+        assert!(html.contains("data-lang=\"shell\""));
+        assert!(html.contains("data-lang=\"json\""));
         assert!(html.contains("data-tab=\"request\""));
         assert!(html.contains("data-tab=\"response\""));
         assert!(html.contains(">Request</button>"));
         assert!(html.contains(">Response</button>"));
+        assert!(html.contains("tok-key"));
         let json = render_json();
         assert_eq!(json["version"], 1);
         assert_eq!(
