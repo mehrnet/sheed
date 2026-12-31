@@ -1,6 +1,6 @@
 [package]
 name = "sheed"
-version = "0.1.9"
+version = "0.2.0"
 description = "Deterministic VPN control plane, panel, and data-plane node"
 edition = "2024"
 license = "MIT"
