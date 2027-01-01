@@ -15,7 +15,7 @@ pub struct ResolvedSubscriptionPage {
 }
 
 /// Resolve a user's page precedence: user template, then admin default, then
-/// the built-in SolidJS page. Settings are merged default < user.
+/// the built-in SolidJS page. Settings are merged built-in < admin < user.
 pub async fn resolve(
     store: &PgStore,
     user_id: u64,
@@ -33,12 +33,13 @@ pub async fn resolve_from(
 ) -> Result<ResolvedSubscriptionPage, StoreError> {
     let defaults = snapshot.subscription_page_settings().await?;
     let user = snapshot.subscription_user_page(user_id).await?;
-    let settings = merge_settings(
+    let stored = merge_settings(
         &defaults.settings,
         user.as_ref()
             .map(|page| &page.settings)
             .unwrap_or(&Value::Null),
     );
+    let settings = effective_settings(&stored);
     let page_template_id = user.as_ref().and_then(|page| page.template_id.as_deref());
     let mut template = None;
     if let Some(template_id) = page_template_id
@@ -74,6 +75,41 @@ pub fn merge_settings(base: &Value, override_value: &Value) -> Value {
         (_, Value::Null) => base.clone(),
         (_, value) => value.clone(),
     }
+}
+
+/// Built-in subscription client policy.
+///
+/// Xray-core clients that do not parse SIP003 `plugin` options from `ss://`
+/// links receive full Xray JSON configs. Clients that implement
+/// `v2ray-plugin` keep receiving share links, Bamdad receives the adaptive
+/// hybrid format, and browser navigations get the HTML page. Admin rules
+/// replace this list; an explicit empty array disables it.
+pub fn default_settings() -> Value {
+    json!({
+        "user_agent_rules": [
+            {"match": "v2rayNG", "format": "xray"},
+            {"match": "v2RayTun", "format": "xray"},
+            {"match": "V2Box", "format": "xray"},
+            {"match": "Happ", "format": "xray"},
+            {"match": "Streisand", "format": "xray"},
+            {"match": "Ktor", "format": "xray"},
+            {"match": "v2rayN", "format": "base64"},
+            {"match": "Hiddify", "format": "base64"},
+            {"match": "NekoBox", "format": "base64"},
+            {"match": "Karing", "format": "base64"},
+            {"match": "Shadowrocket", "format": "base64"},
+            {"match": "sing-box", "format": "base64"},
+            {"match": "Clash", "format": "base64"},
+            {"match": "Bamdad", "format": "hybrid"},
+            {"match": "Mozilla", "format": "html"}
+        ]
+    })
+}
+
+/// Merge stored settings over the built-in defaults. Arrays replace the
+/// default value, so `user_agent_rules: []` explicitly disables the policy.
+pub fn effective_settings(stored: &Value) -> Value {
+    merge_settings(&default_settings(), stored)
 }
 
 /// Canonical output format name used by user-agent rules and `?format=`.

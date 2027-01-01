@@ -264,7 +264,7 @@ pub(super) async fn settings_get(state: &ApiState) -> Result<Value, ActionError>
         .map_err(store_error)?;
     Ok(json!({
         "default_template_id": defaults.default_template_id,
-        "settings": defaults.settings,
+        "settings": subscription_page::effective_settings(&defaults.settings),
         "updated_at": defaults.updated_at,
         "templates": templates.iter().map(template_json).collect::<Vec<_>>(),
     }))
@@ -506,12 +506,13 @@ pub(super) async fn preview_template(
                 .content
         }
     };
-    let mut settings = snapshot
+    let stored_settings = snapshot
         .subscription_page_settings()
         .await
         .map_err(store_error)?
         .settings;
     snapshot.finish().await.map_err(store_error)?;
+    let mut settings = subscription_page::effective_settings(&stored_settings);
     if let Some(override_settings) = override_settings {
         settings = subscription_page::merge_settings(&settings, &override_settings);
     }
