@@ -409,6 +409,7 @@ fn inbound_core(protocol: &str) -> Option<&'static str> {
         "shadowsocks" => Some("shadowsocks"),
         "hysteria2" => Some("hysteria2"),
         "trojan" => Some("trojan"),
+        "vless" | "vmess" => Some("xray"),
         "socks" | "http" | "mixed" => Some("proxy"),
         _ => None,
     }

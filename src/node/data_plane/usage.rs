@@ -421,6 +421,15 @@ impl Projection {
                     });
                     (running, self.configured_users(&["trojan"]))
                 }
+                DataPlaneKind::Xray => {
+                    let running = self.xray_groups.values_mut().any(|group| {
+                        group
+                            .process
+                            .as_mut()
+                            .is_some_and(ProcessSupervisor::is_running)
+                    });
+                    (running, self.configured_users(&["vless", "vmess"]))
+                }
                 DataPlaneKind::Proxy => (
                     !self.proxy_groups.is_empty(),
                     self.configured_users(&["socks", "http", "mixed"]),

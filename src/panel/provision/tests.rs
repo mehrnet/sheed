@@ -131,6 +131,22 @@ fn hysteria2_gets_a_username_and_password() {
 }
 
 #[test]
+fn xray_generates_a_unique_uuid_credential() {
+    let first = generate_outcome("vless", &json!({}), &[], None);
+    let CredentialOutcome::Generated(first) = first else {
+        panic!("expected generated VLESS credential");
+    };
+    let uuid = first["uuid"].as_str().unwrap();
+    assert!(crate::xray_config::valid_uuid(uuid));
+    let CredentialOutcome::Generated(second) =
+        generate_outcome("vmess", &json!({}), &[first], None)
+    else {
+        panic!("expected generated VMess credential");
+    };
+    assert_ne!(second["uuid"], uuid);
+}
+
+#[test]
 fn trojan_generates_a_unique_password_credential() {
     let used = vec![json!({"username": "t-fixed"})];
     let credentials = generate("trojan", &json!({}), &used, None).unwrap();

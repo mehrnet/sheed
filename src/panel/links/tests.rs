@@ -705,3 +705,107 @@ fn shadowsocks_v2rayng_outbound_normalizes_ipv6_hosts() {
     let outbound = shadowsocks_v2rayng_outbound(&record, 7, "SS WS").unwrap();
     assert_eq!(outbound["settings"]["address"], "2001:db8::1");
 }
+
+fn xray_record(protocol: &str, settings: Value) -> InboundRecord {
+    InboundRecord {
+        id: "xray-1".into(),
+        name: "Xray".into(),
+        protocol: protocol.into(),
+        settings,
+        enabled: true,
+        generation: 1,
+        nodes: vec!["node-1".into()],
+        users: vec![InboundUserRecord {
+            subscription_id: 7,
+            credentials: json!({"uuid": "11111111-1111-4111-8111-111111111111"}),
+            enabled: true,
+        }],
+        created_at: 0,
+        updated_at: 0,
+    }
+}
+
+#[test]
+fn vless_ws_tls_link_uses_the_public_endpoint() {
+    let record = xray_record(
+        "vless",
+        json!({
+            "port": 8443,
+            "network": "ws",
+            "security": "tls",
+            "client_host": "edge.example.test",
+            "client_port": 443,
+            "tls": {"server_name": "sni.example.test", "alpn": ["h2"]},
+            "ws": {"host": "cdn.example.test", "path": "/stream"}
+        }),
+    );
+    let link = vless_link(&record, 7, "origin.example.test", "Xray").unwrap();
+    assert!(link.starts_with("vless://11111111-1111-4111-8111-111111111111@edge.example.test:443?"), "{link}");
+    assert!(link.contains("encryption=none"), "{link}");
+    assert!(link.contains("security=tls"), "{link}");
+    assert!(link.contains("type=ws"), "{link}");
+    assert!(link.contains("path=%2Fstream"), "{link}");
+    assert!(link.contains("host=cdn.example.test"), "{link}");
+    assert!(link.contains("sni=sni.example.test"), "{link}");
+    assert!(link.ends_with("#Xray"), "{link}");
+}
+
+#[test]
+fn vmess_reality_xhttp_link_carries_reality_parameters() {
+    let key = "qMZUvkpk0WGUMX1H1cVIlvLjl37XLxCNL3htgsfdyFY";
+    let record = xray_record(
+        "vmess",
+        json!({
+            "port": 443,
+            "network": "xhttp",
+            "security": "reality",
+            "xhttp": {"host": "cdn.example.test", "path": "/x", "mode": "auto"},
+            "reality": {
+                "dest": "example.com:443",
+                "server_names": ["example.com"],
+                "private_key": key,
+                "short_ids": ["0123456789abcdef"],
+                "spider_x": "/"
+            }
+        }),
+    );
+    let link = vmess_link(&record, 7, "vpn.example.test", "Xray").unwrap();
+    let encoded = link.strip_prefix("vmess://").unwrap();
+    let payload: Value =
+        serde_json::from_slice(&BASE64.decode(encoded).unwrap()).unwrap();
+    assert_eq!(payload["add"], "vpn.example.test");
+    assert_eq!(payload["port"], "443");
+    assert_eq!(payload["id"], "11111111-1111-4111-8111-111111111111");
+    assert_eq!(payload["net"], "xhttp");
+    assert_eq!(payload["host"], "cdn.example.test");
+    assert_eq!(payload["path"], "/x");
+    assert_eq!(payload["type"], "auto");
+    assert_eq!(payload["tls"], "reality");
+    assert_eq!(payload["sni"], "example.com");
+    assert_eq!(payload["pbk"], "xQbieZeOIaOKHWnxuYsv5bS4LpEplF-pa9CpmSqjhAo");
+    assert_eq!(payload["sid"], "0123456789abcdef");
+}
+
+#[test]
+fn xray_group_link_uses_the_listener_group_port() {
+    let record = xray_record(
+        "vless",
+        json!({
+            "port": 443,
+            "network": "tcp",
+            "security": "none"
+        }),
+    );
+    let link = vless_link_with_group(
+        &record,
+        7,
+        "vpn.example.test",
+        "Xray",
+        Some(GroupEndpoint {
+            port: 20443,
+            address: None,
+        }),
+    )
+    .unwrap();
+    assert!(link.contains("@vpn.example.test:20443?"), "{link}");
+}

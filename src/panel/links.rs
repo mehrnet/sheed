@@ -27,7 +27,7 @@ const DEFAULT_MTU: u64 = 1280;
 pub(crate) fn grouped_listener_protocol(protocol: &str, settings: &Value) -> bool {
     match protocol {
         "wireguard" | "amneziawg" | "openvpn" | "hysteria2" | "trojan" | "socks" | "http"
-        | "mixed" => true,
+        | "mixed" | "vless" | "vmess" => true,
         "shadowsocks" => crate::control::ws_transport(settings).is_none(),
         _ => false,
     }
@@ -600,6 +600,242 @@ pub fn trojan_link_with_group(
         link.push_str(&percent_encode(remark.trim()));
     }
     Some(link)
+}
+
+fn xray_link_endpoint(
+    cfg: &crate::xray_config::XraySettings,
+    host: &str,
+    group: Option<GroupEndpoint<'_>>,
+) -> Option<(String, u64)> {
+    let raw_host = cfg.advertised_host().unwrap_or(host);
+    let host = crate::url_util::format_host(raw_host).ok()?;
+    let port = cfg
+        .client_port
+        .map(u64::from)
+        .or_else(|| group.map(|group| u64::from(group.port)))
+        .unwrap_or(u64::from(cfg.port));
+    (1..=u64::from(u16::MAX))
+        .contains(&port)
+        .then_some((host, port))
+}
+
+fn xray_tls_query(
+    cfg: &crate::xray_config::XraySettings,
+    host: &str,
+) -> Option<Vec<(String, String)>> {
+    let mut params = Vec::new();
+    match cfg.security {
+        crate::xray_config::XraySecurity::None => {}
+        crate::xray_config::XraySecurity::Tls => {
+            if let Some(sni) = cfg.effective_sni().or(Some(host)) {
+                params.push(("sni".into(), sni.to_owned()));
+            }
+            if !cfg.tls.alpn.is_empty() {
+                params.push(("alpn".into(), cfg.tls.alpn.join(",")));
+            }
+            if cfg.tls.insecure {
+                params.push(("allowInsecure".into(), "1".into()));
+            }
+        }
+        crate::xray_config::XraySecurity::Reality => {
+            let sni = cfg.effective_sni()?;
+            let public = cfg.public_key()?;
+            params.push(("sni".into(), sni.to_owned()));
+            params.push(("fp".into(), cfg.reality.fingerprint.clone()));
+            params.push(("pbk".into(), public));
+            if let Some(short_id) = cfg.reality_short_id() {
+                params.push(("sid".into(), short_id.to_owned()));
+            }
+            if !cfg.reality.spider_x.is_empty() {
+                params.push(("spx".into(), cfg.reality.spider_x.clone()));
+            }
+        }
+    }
+    Some(params)
+}
+
+fn xray_transport_query(
+    cfg: &crate::xray_config::XraySettings,
+    host: &str,
+) -> Vec<(String, String)> {
+    let mut params = vec![("type".into(), cfg.network.as_str().to_owned())];
+    match cfg.network {
+        crate::xray_config::XrayNetwork::Tcp => {}
+        crate::xray_config::XrayNetwork::Ws => {
+            params.push(("path".into(), cfg.ws.path.clone()));
+            let ws_host = cfg.ws.host.as_deref().or_else(|| cfg.effective_sni());
+            if let Some(ws_host) = ws_host {
+                params.push(("host".into(), ws_host.to_owned()));
+            } else {
+                params.push(("host".into(), host.to_owned()));
+            }
+        }
+        crate::xray_config::XrayNetwork::Grpc => {
+            params.push(("serviceName".into(), cfg.grpc.service_name.clone()));
+            if cfg.grpc.multi_mode {
+                params.push(("mode".into(), "multi".into()));
+            }
+            if let Some(authority) = &cfg.grpc.authority {
+                params.push(("authority".into(), authority.clone()));
+            }
+        }
+        crate::xray_config::XrayNetwork::Xhttp => {
+            params.push(("path".into(), cfg.xhttp.path.clone()));
+            if let Some(host) = &cfg.xhttp.host {
+                params.push(("host".into(), host.clone()));
+            }
+            if let Some(mode) = &cfg.xhttp.mode {
+                params.push(("mode".into(), mode.clone()));
+            }
+        }
+    }
+    params
+}
+
+fn format_xray_query(params: &[(String, String)]) -> String {
+    params
+        .iter()
+        .map(|(key, value)| format!("{}={}", percent_encode(key), percent_encode(value)))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+/// Build a `vless://` link for one subscription on one Xray inbound.
+pub fn vless_link(
+    inbound: &InboundRecord,
+    subscription_id: u64,
+    host: &str,
+    remark: &str,
+) -> Option<String> {
+    vless_link_with_group(inbound, subscription_id, host, remark, None)
+}
+
+/// Group-aware variant of [`vless_link`].
+pub fn vless_link_with_group(
+    inbound: &InboundRecord,
+    subscription_id: u64,
+    host: &str,
+    remark: &str,
+    group: Option<GroupEndpoint<'_>>,
+) -> Option<String> {
+    if inbound.protocol != "vless" || !inbound.enabled {
+        return None;
+    }
+    let cfg = crate::xray_config::parse_settings("vless", &inbound.settings).ok()?;
+    let user = inbound
+        .users
+        .iter()
+        .find(|user| user.subscription_id == subscription_id && user.enabled)?;
+    let uuid = crate::xray_config::validate_user(&user.credentials).ok()?;
+    let (host, port) = xray_link_endpoint(&cfg, host, group)?;
+    let mut params = vec![
+        ("encryption".into(), "none".into()),
+        ("security".into(), cfg.security.as_str().into()),
+    ];
+    if let Some(flow) = &cfg.flow {
+        params.push(("flow".into(), flow.clone()));
+    }
+    params.extend(xray_transport_query(&cfg, &host));
+    params.extend(xray_tls_query(&cfg, &host)?);
+    let mut link = format!(
+        "vless://{}@{}:{}?{}",
+        percent_encode(&uuid),
+        host,
+        port,
+        format_xray_query(&params)
+    );
+    if !remark.trim().is_empty() {
+        link.push('#');
+        link.push_str(&percent_encode(remark.trim()));
+    }
+    Some(link)
+}
+
+/// Build a `vmess://` link for one subscription on one Xray inbound.
+pub fn vmess_link(
+    inbound: &InboundRecord,
+    subscription_id: u64,
+    host: &str,
+    remark: &str,
+) -> Option<String> {
+    vmess_link_with_group(inbound, subscription_id, host, remark, None)
+}
+
+/// Group-aware variant of [`vmess_link`].
+pub fn vmess_link_with_group(
+    inbound: &InboundRecord,
+    subscription_id: u64,
+    host: &str,
+    remark: &str,
+    group: Option<GroupEndpoint<'_>>,
+) -> Option<String> {
+    if inbound.protocol != "vmess" || !inbound.enabled {
+        return None;
+    }
+    let cfg = crate::xray_config::parse_settings("vmess", &inbound.settings).ok()?;
+    let user = inbound
+        .users
+        .iter()
+        .find(|user| user.subscription_id == subscription_id && user.enabled)?;
+    let uuid = crate::xray_config::validate_user(&user.credentials).ok()?;
+    let (host, port) = xray_link_endpoint(&cfg, host, group)?;
+    let (network, host_header, path, header_type) = match cfg.network {
+        crate::xray_config::XrayNetwork::Tcp => ("tcp", "", "", "none"),
+        crate::xray_config::XrayNetwork::Ws => (
+            "ws",
+            cfg.ws.host.as_deref().unwrap_or(""),
+            cfg.ws.path.as_str(),
+            "none",
+        ),
+        crate::xray_config::XrayNetwork::Grpc => (
+            "grpc",
+            cfg.grpc.authority.as_deref().unwrap_or(""),
+            cfg.grpc.service_name.as_str(),
+            if cfg.grpc.multi_mode { "multi" } else { "gun" },
+        ),
+        crate::xray_config::XrayNetwork::Xhttp => (
+            "xhttp",
+            cfg.xhttp.host.as_deref().unwrap_or(""),
+            cfg.xhttp.path.as_str(),
+            cfg.xhttp.mode.as_deref().unwrap_or("auto"),
+        ),
+    };
+    let mut value = serde_json::Map::new();
+    value.insert("v".into(), "2".into());
+    value.insert("ps".into(), remark.trim().into());
+    value.insert("add".into(), host.clone().into());
+    value.insert("port".into(), port.to_string().into());
+    value.insert("id".into(), uuid.into());
+    value.insert("aid".into(), "0".into());
+    value.insert("scy".into(), cfg.vmess_security.clone().into());
+    value.insert("net".into(), network.into());
+    value.insert("type".into(), header_type.into());
+    value.insert("host".into(), host_header.into());
+    value.insert("path".into(), path.into());
+    value.insert("tls".into(), cfg.security.as_str().into());
+    if let Some(sni) = cfg.effective_sni().or_else(|| {
+        (cfg.security == crate::xray_config::XraySecurity::Tls).then_some(host.as_str())
+    }) {
+        value.insert("sni".into(), sni.into());
+    }
+    if !cfg.tls.alpn.is_empty() {
+        value.insert("alpn".into(), cfg.tls.alpn.join(",").into());
+    }
+    if cfg.tls.insecure {
+        value.insert("insecure".into(), "1".into());
+    }
+    if cfg.security == crate::xray_config::XraySecurity::Reality {
+        value.insert("fp".into(), cfg.reality.fingerprint.clone().into());
+        value.insert("pbk".into(), cfg.public_key()?.into());
+        if let Some(short_id) = cfg.reality_short_id() {
+            value.insert("sid".into(), short_id.into());
+        }
+        if !cfg.reality.spider_x.is_empty() {
+            value.insert("spx".into(), cfg.reality.spider_x.clone().into());
+        }
+    }
+    let json = serde_json::to_vec(&Value::Object(value)).ok()?;
+    Some(format!("vmess://{}", BASE64.encode(json)))
 }
 
 /// Build a `hysteria2://` link for one subscription on one inbound.

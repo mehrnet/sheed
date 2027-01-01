@@ -418,7 +418,13 @@ fn group_marked_route(policy: &NodePolicy, route: &crate::control::PolicyRoute) 
     };
     if !matches!(
         inbound.protocol.as_str(),
-        "wireguard" | "openvpn" | "shadowsocks" | "hysteria2" | "trojan"
+        "wireguard"
+            | "openvpn"
+            | "shadowsocks"
+            | "hysteria2"
+            | "trojan"
+            | "vless"
+            | "vmess"
     ) {
         return false;
     }

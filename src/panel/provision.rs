@@ -52,8 +52,40 @@ pub fn generate_outcome(
         "shadowsocks" => shadowsocks_outcome(settings, used),
         "hysteria2" | "socks" | "http" | "mixed" => hysteria2_outcome(used),
         "trojan" => trojan_outcome(used),
+        "vless" | "vmess" => xray_outcome(used),
         _ => CredentialOutcome::NotNeeded,
     }
+}
+
+fn xray_outcome(used: &[Value]) -> CredentialOutcome {
+    let taken: BTreeSet<&str> = used
+        .iter()
+        .filter_map(|credentials| credentials.get("uuid")?.as_str())
+        .collect();
+    for _ in 0..8 {
+        let mut bytes = [0u8; 16];
+        OsRng.fill_bytes(&mut bytes);
+        let uuid = format_uuid(bytes);
+        if !taken.contains(uuid.as_str()) {
+            return CredentialOutcome::Generated(json!({ "uuid": uuid }));
+        }
+    }
+    CredentialOutcome::Failed("could not allocate a unique Xray uuid".into())
+}
+
+/// Format 16 random bytes as a version-4 UUID string.
+pub fn format_uuid(mut bytes: [u8; 16]) -> String {
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex = hex::encode(bytes);
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    )
 }
 
 /// Key length in bytes for a Shadowsocks 2022 method.

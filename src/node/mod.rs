@@ -34,6 +34,7 @@ pub mod strongswan;
 pub mod trojan_stats;
 pub mod updater;
 pub mod wireguard_apply;
+pub mod xray_stats;
 
 pub use config::{Config, NodeInstance};
 pub use init::{InitOptions, InitReport, init};

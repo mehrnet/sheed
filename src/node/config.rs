@@ -168,6 +168,7 @@ pub enum DataPlaneKind {
     Shadowsocks,
     Hysteria2,
     Trojan,
+    Xray,
     Proxy,
 }
 
@@ -183,6 +184,7 @@ impl DataPlaneKind {
             Self::Shadowsocks => "shadowsocks",
             Self::Hysteria2 => "hysteria2",
             Self::Trojan => "trojan",
+            Self::Xray => "xray",
             Self::Proxy => "proxy",
         }
     }
@@ -292,6 +294,14 @@ pub struct DataPlaneSection {
     pub trojan_binary: String,
     /// Arguments before the generated config path.
     pub trojan_args: Vec<String>,
+    /// Generated Xray config base path (one file per VLESS/VMess inbound).
+    pub xray_config: String,
+    /// Local Xray API base address (stats and handler services).
+    pub xray_api: String,
+    /// Xray binary used when `apply = true`.
+    pub xray_binary: String,
+    /// Arguments before the generated config path.
+    pub xray_args: Vec<String>,
     /// Apply the projected WireGuard config with `wg-quick`/`wg`. Disabled by
     /// default so an unprivileged node stays control-only. Other cores are
     /// rendered for their supervisors.
@@ -348,6 +358,10 @@ impl Default for DataPlaneSection {
             trojan_api_token: String::new(),
             trojan_binary: "trojan-go-fork".to_owned(),
             trojan_args: vec!["-config".to_owned()],
+            xray_config: "state/xray.json".to_owned(),
+            xray_api: "127.0.0.1:12000".to_owned(),
+            xray_binary: "xray".to_owned(),
+            xray_args: vec!["run".to_owned(), "-c".to_owned()],
             apply: false,
             kernel_routing: false,
         }
@@ -496,6 +510,10 @@ impl NodeInstance {
 
     pub fn trojan_config_path(&self) -> PathBuf {
         self.path(&self.config.data_plane.trojan_config)
+    }
+
+    pub fn xray_config_path(&self) -> PathBuf {
+        self.path(&self.config.data_plane.xray_config)
     }
 
     pub fn executor_status_path(&self) -> PathBuf {

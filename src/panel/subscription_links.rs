@@ -463,6 +463,24 @@ pub(crate) fn subscription_links(
             ) {
                 links.push((remark.clone(), link));
             }
+            if let Some(link) = crate::panel::links::vless_link_with_group(
+                inbound,
+                access.subscription_id,
+                &address,
+                "",
+                endpoint,
+            ) {
+                links.push((remark.clone(), link));
+            }
+            if let Some(link) = crate::panel::links::vmess_link_with_group(
+                inbound,
+                access.subscription_id,
+                &address,
+                "",
+                endpoint,
+            ) {
+                links.push((remark.clone(), link));
+            }
             if let Some(link) = crate::panel::links::socks_link_with_group(
                 inbound,
                 access.subscription_id,

@@ -24,6 +24,7 @@ certs = "certs"
 # shadowsocks = shadowsocks-go shared-port Shadowsocks 2022,
 # hysteria2 = Hysteria 2 multi-user server,
 # trojan = Trojan-Go WebSocket/CDN server (pinned community fork),
+# xray = Xray VLESS/VMess server (TCP/WS/gRPC/XHTTP, TLS/REALITY),
 # openvpn = OpenVPN, l2tp = accel-ppp L2TP/L2TP-IPsec, ikev2 = strongSwan.
 # The portable bundle ships every core binary;
 # this value selects the local data-plane executor.
@@ -66,7 +67,11 @@ trojan_api = "127.0.0.1:11000"
 trojan_api_token = ""
 trojan_binary = "@PREFIX@/bin/trojan-go-fork"
 trojan_args = ["-config"]
-# WireGuard: wg-quick/wg. OpenVPN/L2TP/Shadowsocks/Hysteria 2/Trojan: supervised processes.
+xray_config = "state/xray.json"
+xray_api = "127.0.0.1:12000"
+xray_binary = "@PREFIX@/bin/xray"
+xray_args = ["run", "-c"]
+# WireGuard: wg-quick/wg. OpenVPN/L2TP/Shadowsocks/Hysteria 2/Trojan/Xray: supervised processes.
 # Requires CAP_NET_ADMIN.
 apply = false
 # Install fwmark rules, outbound tables, blackhole routes, and nftables maps.

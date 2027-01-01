@@ -18,6 +18,7 @@ mod trojan;
 mod usage;
 mod validate;
 mod wireguard;
+mod xray;
 
 use self::openvpn::*;
 use self::plan::*;
@@ -220,6 +221,7 @@ struct ProjectionPaths {
     shadowsocks_users: PathBuf,
     hysteria2_config: PathBuf,
     trojan_config: PathBuf,
+    xray_config: PathBuf,
     workdir: PathBuf,
 }
 
@@ -248,6 +250,9 @@ struct CoreCommands {
     trojan_args: Vec<String>,
     trojan_api: String,
     trojan_api_token: String,
+    xray_binary: String,
+    xray_args: Vec<String>,
+    xray_api: String,
 }
 
 /// Builds and persists the node's desired data-plane state.
@@ -285,6 +290,11 @@ pub struct Projection {
     trojan_api: String,
     trojan_api_token: String,
     trojan_groups: BTreeMap<String, trojan::TrojanGroup>,
+    xray_config_path: PathBuf,
+    xray_binary: String,
+    xray_args: Vec<String>,
+    xray_api: String,
+    xray_groups: BTreeMap<String, xray::XrayGroup>,
     routes: Vec<PolicyRoute>,
     routes_authoritative: bool,
     assignments: BTreeMap<u64, Assignment>,
@@ -611,6 +621,7 @@ fn initial_core_logs(
     let l2tp_log = paths.l2tp_config.with_file_name("l2tp.log");
     let strongswan_log = paths.strongswan_conf.with_file_name("strongswan.log");
     let shadowsocks_log = paths.shadowsocks_config.with_file_name("shadowsocks.log");
+    let xray_log = paths.xray_config.with_file_name("xray.log");
     for kind in kinds {
         let logs = match kind {
             DataPlaneKind::Openvpn => vec![LogTail::new(
@@ -637,6 +648,14 @@ fn initial_core_logs(
                     "authentication failed",
                     "failed to authenticate",
                     "invalid user",
+                ],
+            )],
+            DataPlaneKind::Xray => vec![LogTail::new(
+                xray_log.clone(),
+                vec![
+                    "invalid user",
+                    "failed to authenticate",
+                    "authentication failed",
                 ],
             )],
             DataPlaneKind::Wireguard

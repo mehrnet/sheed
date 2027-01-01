@@ -167,30 +167,56 @@ pub(crate) fn subscription_xray_configs(
                 (!group.address.trim().is_empty()).then_some(group.address.as_str())
             });
             let ws = crate::control::ws_transport(&inbound.settings);
-            let address = match &ws {
-                Some(ws) => {
-                    let Ok(address) = crate::url_util::normalize_host(ws.link_host()) else {
-                        continue;
-                    };
-                    address
-                }
-                None => node_address,
+            let xray = if matches!(inbound.protocol.as_str(), "vless" | "vmess") {
+                let Ok(settings) =
+                    crate::xray_config::parse_settings(&inbound.protocol, &inbound.settings)
+                else {
+                    continue;
+                };
+                Some(settings)
+            } else {
+                None
             };
-            let port = match &ws {
-                // WebSocket clients dial the public/CDN endpoint, never the
-                // listener-group origin port allocated on the node.
-                Some(ws) => u64::from(ws.client_port),
-                None => group_port
+            let address = if let Some(settings) = &xray {
+                let raw = settings.advertised_host().unwrap_or(node_address.as_str());
+                let Ok(address) = crate::url_util::normalize_host(raw) else {
+                    continue;
+                };
+                address
+            } else {
+                match &ws {
+                    Some(ws) => {
+                        let Ok(address) = crate::url_util::normalize_host(ws.link_host()) else {
+                            continue;
+                        };
+                        address
+                    }
+                    None => node_address,
+                }
+            };
+            let port = if let Some(settings) = &xray {
+                settings
+                    .client_port
                     .map(u64::from)
-                    .or_else(|| inbound.settings.get("port").and_then(Value::as_u64))
-                    .or_else(|| {
-                        inbound
-                            .settings
-                            .get("interface")
-                            .and_then(|interface| interface.get("listen_port"))
-                            .and_then(Value::as_u64)
-                    })
-                    .unwrap_or(0),
+                    .or_else(|| group_port.map(u64::from))
+                    .unwrap_or(u64::from(settings.port))
+            } else {
+                match &ws {
+                    // WebSocket clients dial the public/CDN endpoint, never the
+                    // listener-group origin port allocated on the node.
+                    Some(ws) => u64::from(ws.client_port),
+                    None => group_port
+                        .map(u64::from)
+                        .or_else(|| inbound.settings.get("port").and_then(Value::as_u64))
+                        .or_else(|| {
+                            inbound
+                                .settings
+                                .get("interface")
+                                .and_then(|interface| interface.get("listen_port"))
+                                .and_then(Value::as_u64)
+                        })
+                        .unwrap_or(0),
+                }
             };
             if address.trim().is_empty() || !(1..=u64::from(u16::MAX)).contains(&port) {
                 continue;
@@ -426,10 +452,33 @@ fn outbound_for(
     match inbound.protocol.as_str() {
         "shadowsocks" => shadowsocks_outbound(inbound, user, address, port),
         "trojan" => trojan_outbound(inbound, user, address, port),
+        "vless" | "vmess" => xray_outbound(inbound, user, address, port),
         "socks" | "http" => proxy_outbound(inbound, user, address, port),
         "wireguard" => wireguard_outbound(inbound, user, address, port, client_address),
         _ => None,
     }
+}
+
+fn xray_outbound(
+    inbound: &InboundRecord,
+    user: &InboundUserRecord,
+    address: &str,
+    port: u64,
+) -> Option<Value> {
+    let port = u16::try_from(port).ok()?;
+    let settings = crate::xray_config::parse_settings(&inbound.protocol, &inbound.settings).ok()?;
+    let uuid = crate::xray_config::validate_user(&user.credentials).ok()?;
+    let mut outbound = crate::xray_config::client_outbound(
+        &inbound.protocol,
+        &settings,
+        &uuid,
+        address,
+        port,
+        "proxy",
+    )
+    .ok()?;
+    outbound["tag"] = Value::String("proxy".into());
+    Some(outbound)
 }
 
 fn tunnel_client_address(

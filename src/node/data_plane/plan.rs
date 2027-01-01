@@ -278,6 +278,7 @@ pub(super) fn allocate_shadowsocks_aux_ports(
         projection.l2tp_cli.as_str(),
         projection.hysteria2_stats.as_str(),
         projection.trojan_api.as_str(),
+        projection.xray_api.as_str(),
     ] {
         if let Some((_, base)) = address_port(address) {
             for offset in 0..=255u16 {

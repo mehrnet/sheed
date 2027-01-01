@@ -59,6 +59,8 @@ pub(super) fn inbounds_specs() -> Vec<ActionSpec> {
                         ("shadowsocks", "Shadowsocks"),
                         ("hysteria2", "Hysteria 2"),
                         ("trojan", "Trojan / WebSocket"),
+                        ("vless", "VLESS (Xray)"),
+                        ("vmess", "VMess (Xray)"),
                         ("socks", "SOCKS5 proxy"),
                         ("http", "HTTP proxy"),
                         ("mixed", "Mixed SOCKS5/HTTP"),
@@ -245,6 +247,8 @@ pub(super) async fn import_inbound(
         (settings, users)
     } else if protocol == "shadowsocks" {
         (ensure_shadowsocks_server_key(settings), users)
+    } else if matches!(protocol, "vless" | "vmess") {
+        (ensure_xray_defaults(protocol, settings), users)
     } else {
         (settings, users)
     };
@@ -488,6 +492,58 @@ pub(super) fn parse_inbound_users(
     }
     Ok(users)
 }
+/// Fill in REALITY private key and short ID when the admin omitted them.
+pub(super) fn ensure_xray_defaults(protocol: &str, mut settings: Value) -> Value {
+    if !matches!(protocol, "vless" | "vmess") {
+        return settings;
+    }
+    let security = settings
+        .get("security")
+        .and_then(Value::as_str)
+        .unwrap_or("none")
+        .trim()
+        .to_ascii_lowercase();
+    if security != "reality" {
+        return settings;
+    }
+    let Some(root) = settings.as_object_mut() else {
+        return settings;
+    };
+    let reality = root
+        .entry("reality".to_owned())
+        .or_insert_with(|| json!({}));
+    let Some(reality) = reality.as_object_mut() else {
+        return settings;
+    };
+    let has_private = reality
+        .get("private_key")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .is_some_and(|value| !value.is_empty());
+    if !has_private {
+        reality.insert(
+            "private_key".into(),
+            json!(crate::xray_config::generate_private_key()),
+        );
+    }
+    let has_short_ids = reality
+        .get("short_ids")
+        .and_then(Value::as_array)
+        .is_some_and(|items| !items.is_empty());
+    let has_short_id = reality
+        .get("short_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .is_some_and(|value| !value.is_empty());
+    if !has_short_ids && !has_short_id {
+        reality.insert(
+            "short_ids".into(),
+            json!([crate::xray_config::generate_short_id()]),
+        );
+    }
+    settings
+}
+
 /// Create a Shadowsocks identity key when the admin left `server_psk` empty.
 pub(super) fn ensure_shadowsocks_server_key(mut settings: Value) -> Value {
     let method = settings
