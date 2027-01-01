@@ -871,6 +871,41 @@ pub fn generate_short_id() -> String {
     hex::encode(bytes)
 }
 
+/// Build a client Xray outbound for one VLESS/VMess user.
+pub fn client_outbound(
+    protocol: &str,
+    settings: &XraySettings,
+    uuid: &str,
+    address: &str,
+    port: u16,
+    remark: &str,
+) -> Result<Value, String> {
+    let stream = settings.client_stream_settings()?;
+    let mut outbound_settings = Map::new();
+    outbound_settings.insert("address".into(), Value::String(address.to_owned()));
+    outbound_settings.insert("port".into(), json!(port));
+    outbound_settings.insert("id".into(), Value::String(uuid.to_owned()));
+    if protocol == "vless" {
+        outbound_settings.insert("encryption".into(), Value::String("none".into()));
+        if let Some(flow) = &settings.flow {
+            outbound_settings.insert("flow".into(), Value::String(flow.clone()));
+        }
+    } else if protocol == "vmess" {
+        outbound_settings.insert(
+            "security".into(),
+            Value::String(settings.vmess_security.clone()),
+        );
+    } else {
+        return Err(format!("unsupported Xray protocol {protocol}"));
+    }
+    Ok(json!({
+        "tag": remark.trim(),
+        "protocol": protocol,
+        "settings": Value::Object(outbound_settings),
+        "streamSettings": stream,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1016,39 +1051,4 @@ mod tests {
         assert_eq!(outbound["settings"]["flow"], "xtls-rprx-vision");
         assert_eq!(outbound["streamSettings"]["security"], "tls");
     }
-}
-
-/// Build a client Xray outbound for one VLESS/VMess user.
-pub fn client_outbound(
-    protocol: &str,
-    settings: &XraySettings,
-    uuid: &str,
-    address: &str,
-    port: u16,
-    remark: &str,
-) -> Result<Value, String> {
-    let stream = settings.client_stream_settings()?;
-    let mut outbound_settings = Map::new();
-    outbound_settings.insert("address".into(), Value::String(address.to_owned()));
-    outbound_settings.insert("port".into(), json!(port));
-    outbound_settings.insert("id".into(), Value::String(uuid.to_owned()));
-    if protocol == "vless" {
-        outbound_settings.insert("encryption".into(), Value::String("none".into()));
-        if let Some(flow) = &settings.flow {
-            outbound_settings.insert("flow".into(), Value::String(flow.clone()));
-        }
-    } else if protocol == "vmess" {
-        outbound_settings.insert(
-            "security".into(),
-            Value::String(settings.vmess_security.clone()),
-        );
-    } else {
-        return Err(format!("unsupported Xray protocol {protocol}"));
-    }
-    Ok(json!({
-        "tag": remark.trim(),
-        "protocol": protocol,
-        "settings": Value::Object(outbound_settings),
-        "streamSettings": stream,
-    }))
 }
