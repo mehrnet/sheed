@@ -338,7 +338,7 @@ fn render_protocol_settings(
             let mut settings_map = Map::new();
             settings_map.insert("clients".into(), Value::Array(clients));
             if inbound.protocol == "vless" {
-                settings_map.insert("decryption".into(), Value::String("none".into()));
+                settings_map.insert("decryption".into(), Value::String(cfg.decryption.clone()));
             }
             Ok((Value::Object(settings_map), users_map))
         }

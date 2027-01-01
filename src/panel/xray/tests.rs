@@ -80,7 +80,7 @@ fn custom_templates_replace_the_proxy_placeholder() {
         &inbound,
         inbound.settings["subscription_xray_template"].clone(),
         &variables,
-        Some(generated),
+        Some(vec![generated]),
         "Custom",
     )
     .unwrap();
@@ -118,7 +118,7 @@ fn templates_can_disable_outbound_injection() {
         &inbound,
         inbound.settings["subscription_xray_template"].clone(),
         &variables,
-        Some(generated),
+        Some(vec![generated]),
         "Custom",
     )
     .unwrap();

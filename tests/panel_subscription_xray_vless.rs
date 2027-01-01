@@ -497,3 +497,134 @@ async fn engine_xray_serves_trojan_shadowsocks_and_proxy_inbounds(pool: sqlx::Pg
     let mixed = outbound("socks", 1081);
     assert!(mixed["settings"].get("user").is_none(), "{mixed}");
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn xray_advanced_settings_flow_to_links_and_outbounds(pool: sqlx::PgPool) {
+    let (app, token) = subscription_app(&pool, &"44".repeat(32), "vpn.test").await;
+    let inbound_id = import_inbound_id(
+        &app,
+        &token,
+        json!({
+            "name": "VLESS advanced",
+            "protocol": "vless",
+            "settings": {
+                "port": 443,
+                "network": "xhttp",
+                "security": "tls",
+                "client_host": "edge.example.test",
+                "client_port": 443,
+                "tls": {
+                    "server_name": "edge.example.test",
+                    "alpn": ["h2"],
+                    "fingerprint": "chrome"
+                },
+                "xhttp": {
+                    "host": "cdn.example.test",
+                    "path": "/x",
+                    "mode": "stream-up",
+                    "sc_max_each_post_bytes": "100-200",
+                    "xmux": {"max_concurrency": "4-8", "hKeepAlivePeriod": 0}
+                },
+                "finalmask": {
+                    "tcp": [
+                        {"type": "filter", "settings": {"blockedSourceIPs": ["192.0.2.1"]}},
+                        {"type": "fragment", "settings": {
+                            "packets": "tlshello", "lengths": ["100-200"], "delays": ["10-20"]
+                        }}
+                    ]
+                },
+                "fragment_settings": {"xray": {
+                    "packets": "tlshello", "length": "200-300", "interval": "20-30"
+                }},
+                "mux": {"enabled": true, "concurrency": 8}
+            },
+            "node_ids": [NODE_ID],
+            "users": [{
+                "subscription_id": 1,
+                "credentials": {"uuid": "11111111-1111-4111-8111-111111111111"},
+                "enabled": true
+            }],
+            "enabled": true
+        }),
+    )
+    .await;
+    let outbound_id = import_direct_outbound(&app, &token).await;
+    let (_, granted) = import_and_apply_template(
+        &app,
+        &token,
+        json!({
+            "name": "Advanced Xray template",
+            "description": "Xray advanced",
+            "quota_bytes": 10737418240u64,
+            "validity_seconds": 2592000,
+            "burnable": true,
+            "inbound_ids": [inbound_id],
+            "outbound_ids": [outbound_id.clone()],
+            "enabled": true
+        }),
+        1,
+    )
+    .await;
+    set_default_route(&app, &token, 1, &outbound_id).await;
+    let base = subscription_path(granted["subscription_url"].as_str().unwrap());
+
+    let response = app
+        .clone()
+        .oneshot(
+            request("GET", &format!("{base}?format=base64"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let payload = body_text(response).await;
+    let links = String::from_utf8(BASE64.decode(payload.trim()).unwrap()).unwrap();
+    let link = links
+        .lines()
+        .find(|line| line.starts_with("vless://"))
+        .expect("vless link");
+    for expected in [
+        "type=xhttp",
+        "mode=stream-up",
+        "fp=chrome",
+        "fm=",
+        "fragment=200-300%2C20-30%2Ctlshello",
+    ] {
+        assert!(link.contains(expected), "missing {expected:?} in {link}");
+    }
+    assert!(!link.contains("filter"), "{link}");
+
+    let response = app
+        .oneshot(
+            request("GET", &format!("{base}?format=xray"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let configs: Value = serde_json::from_str(&body_text(response).await).unwrap();
+    let configs = configs.as_array().unwrap();
+    assert_eq!(configs.len(), 1);
+    let outbounds = configs[0]["outbounds"].as_array().unwrap();
+    assert_eq!(outbounds[0]["protocol"], "vless");
+    assert_eq!(outbounds[0]["mux"]["enabled"], true);
+    assert_eq!(outbounds[0]["mux"]["concurrency"], 8);
+    let stream = &outbounds[0]["streamSettings"];
+    assert_eq!(stream["network"], "xhttp");
+    assert_eq!(
+        stream["xhttpSettings"]["extra"]["scMaxEachPostBytes"],
+        "100-200"
+    );
+    assert_eq!(
+        stream["xhttpSettings"]["extra"]["xmux"]["maxConcurrency"],
+        "4-8"
+    );
+    assert_eq!(stream["sockopt"]["dialerProxy"], "dialer");
+    assert_eq!(stream["finalmask"]["tcp"].as_array().unwrap().len(), 1);
+    assert_eq!(stream["finalmask"]["tcp"][0]["type"], "fragment");
+    assert_eq!(outbounds[1]["tag"], "dialer");
+    assert_eq!(outbounds[1]["protocol"], "freedom");
+    assert_eq!(outbounds[1]["settings"]["fragment"]["interval"], "20-30");
+}
