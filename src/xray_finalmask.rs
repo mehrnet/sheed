@@ -357,17 +357,18 @@ fn normalize_header_item(
             ));
         }
     }
-    if let Some(rand) = object.remove("rand") {
-        if !rand.is_null() && !rand.as_str().is_some_and(|text| text.trim().is_empty()) {
-            let rand = numeric_value(&rand, &format!("header-custom {field}.{index}.rand"))?;
-            if !(0..=i64::from(i32::MAX)).contains(&rand) {
-                return Err(format!(
-                    "header-custom {field}.{index}.rand must be between 0 and {}",
-                    i32::MAX
-                ));
-            }
-            object.insert("rand".into(), json!(rand));
+    if let Some(rand) = object.remove("rand")
+        && !rand.is_null()
+        && !rand.as_str().is_some_and(|text| text.trim().is_empty())
+    {
+        let rand = numeric_value(&rand, &format!("header-custom {field}.{index}.rand"))?;
+        if !(0..=i64::from(i32::MAX)).contains(&rand) {
+            return Err(format!(
+                "header-custom {field}.{index}.rand must be between 0 and {}",
+                i32::MAX
+            ));
         }
+        object.insert("rand".into(), json!(rand));
     }
     if let Some(range) = object.get("randRange").cloned() {
         validate_range_string(
@@ -926,10 +927,10 @@ fn parse_legacy_fragment(value: &Value) -> Result<Option<Value>, String> {
         )?;
         out.insert(field.into(), Value::String(text));
     }
-    if let Some(max_split) = object.get("maxSplit").or_else(|| object.get("max_split")) {
-        if !max_split.is_null() {
-            out.insert("maxSplit".into(), max_split.clone());
-        }
+    if let Some(max_split) = object.get("maxSplit").or_else(|| object.get("max_split"))
+        && !max_split.is_null()
+    {
+        out.insert("maxSplit".into(), max_split.clone());
     }
     Ok(Some(Value::Object(out)))
 }
@@ -1177,7 +1178,7 @@ mod tests {
             legacy_fragment_link(fragment.as_ref()).as_deref(),
             Some("100-200,10-20,tlshello")
         );
-        assert_eq!(noises.unwrap()[0]["applyTo"], "ip");
+        assert_eq!(noises.as_ref().unwrap()[0]["applyTo"], "ip");
         assert!(dialer_outbound(fragment.as_ref(), noises.as_ref()).is_some());
     }
 }

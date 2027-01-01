@@ -1114,21 +1114,19 @@ fn parse_xmux_value(value: &Value, label: &str) -> ParseResult<Value> {
             out.insert(name.into(), Value::String(text));
         }
     }
-    if let Some(found) = field(object, &["hKeepAlivePeriod", "h_keep_alive_period"]) {
-        if !found.is_null() {
-            let number = found
-                .as_i64()
-                .or_else(|| {
-                    found
-                        .as_str()
-                        .and_then(|text| text.trim().parse::<i64>().ok())
-                })
-                .filter(|value| *value >= 0)
-                .ok_or_else(|| {
-                    format!("{label}.hKeepAlivePeriod must be a non-negative integer")
-                })?;
-            out.insert("hKeepAlivePeriod".into(), json!(number));
-        }
+    if let Some(found) = field(object, &["hKeepAlivePeriod", "h_keep_alive_period"])
+        && !found.is_null()
+    {
+        let number = found
+            .as_i64()
+            .or_else(|| {
+                found
+                    .as_str()
+                    .and_then(|text| text.trim().parse::<i64>().ok())
+            })
+            .filter(|value| *value >= 0)
+            .ok_or_else(|| format!("{label}.hKeepAlivePeriod must be a non-negative integer"))?;
+        out.insert("hKeepAlivePeriod".into(), json!(number));
     }
     for (key, value) in object {
         if value.is_null() {
@@ -1296,13 +1294,12 @@ fn parse_quic(object: &Map<String, Value>) -> ParseResult<XrayQuic> {
         &["security", "quic_security", "quicSecurity", "host"],
         "quic.security",
     )?;
-    if let Some(security) = &security {
-        if security
+    if let Some(security) = &security
+        && security
             .chars()
             .any(|ch| ch.is_whitespace() || ch.is_control())
-        {
-            return Err("quic.security must not contain whitespace or control".into());
-        }
+    {
+        return Err("quic.security must not contain whitespace or control".into());
     }
     let key = optional_string(quic, &["key", "quic_key", "quicKey", "path"], "quic.key")?;
     if let Some(key) = &key
