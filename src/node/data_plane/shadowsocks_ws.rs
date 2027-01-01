@@ -69,6 +69,7 @@ pub(super) fn plan(
         .filter(|inbound| {
             inbound.enabled
                 && inbound.protocol == "shadowsocks"
+                && !crate::xray_config::uses_xray_engine_str(&inbound.protocol, &inbound.settings)
                 && inbound_ws_transport(inbound).is_some()
         })
         .cloned()

@@ -297,9 +297,10 @@ impl MasterService {
         let inbounds: Vec<InboundSpec> = inbound_records
             .into_iter()
             .filter(|inbound| {
-                crate::store::capabilities_support_protocol(
+                crate::store::capabilities_support_inbound_protocol(
                     node_capabilities.as_ref(),
                     &inbound.protocol,
+                    &inbound.settings,
                 )
             })
             .map(|inbound| {

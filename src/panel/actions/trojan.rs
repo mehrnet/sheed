@@ -11,59 +11,62 @@ pub(super) fn validate_trojan(
     users: &[InboundUserInput],
 ) -> Result<(), ActionError> {
     validate_port(settings, "Trojan")?;
-    if settings.get("transport").and_then(Value::as_str) != Some("websocket") {
+    let xray_engine = crate::xray_config::uses_xray_engine("trojan", settings);
+    if !xray_engine && settings.get("transport").and_then(Value::as_str) != Some("websocket") {
         return Err(ActionError::bad_request(
             "Trojan settings need `transport` = `websocket`",
         ));
     }
-    let ws_value = settings
-        .get("ws")
-        .ok_or_else(|| ActionError::bad_request("Trojan settings need a `ws` object"))?;
-    let ws_transport: crate::control::WsTransport = serde_json::from_value(ws_value.clone())
-        .map_err(|error| {
-            ActionError::bad_request(format!("invalid Trojan `ws` settings: {error}"))
-        })?;
-    ws_transport.validate().map_err(ActionError::bad_request)?;
-    let ws = ws_value
-        .as_object()
-        .ok_or_else(|| ActionError::bad_request("Trojan settings need a `ws` object"))?;
-    let host = ws
-        .get("host")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| ActionError::bad_request("Trojan ws.host is required"))?;
-    if host.chars().any(char::is_whitespace) || host.contains(';') {
-        return Err(ActionError::bad_request(
-            "Trojan ws.host must not contain whitespace or ';'",
-        ));
-    }
-    let path = ws
-        .get("path")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| value.starts_with('/'))
-        .ok_or_else(|| ActionError::bad_request("Trojan ws.path must start with '/'"))?;
-    if path.chars().any(char::is_whitespace) || path.contains(';') {
-        return Err(ActionError::bad_request(
-            "Trojan ws.path must not contain whitespace or ';'",
-        ));
-    }
-    if ws
-        .get("client_port")
-        .and_then(Value::as_u64)
-        .is_none_or(|port| !(1..=u16::MAX as u64).contains(&port))
-    {
-        return Err(ActionError::bad_request(
-            "Trojan ws.client_port must be between 1 and 65535",
-        ));
-    }
-    if let Some(listen) = ws.get("listen").and_then(Value::as_str)
-        && listen.chars().any(char::is_whitespace)
-    {
-        return Err(ActionError::bad_request(
-            "Trojan ws.listen must not contain whitespace",
-        ));
+    if !xray_engine {
+        let ws_value = settings
+            .get("ws")
+            .ok_or_else(|| ActionError::bad_request("Trojan settings need a `ws` object"))?;
+        let ws_transport: crate::control::WsTransport = serde_json::from_value(ws_value.clone())
+            .map_err(|error| {
+                ActionError::bad_request(format!("invalid Trojan `ws` settings: {error}"))
+            })?;
+        ws_transport.validate().map_err(ActionError::bad_request)?;
+        let ws = ws_value
+            .as_object()
+            .ok_or_else(|| ActionError::bad_request("Trojan settings need a `ws` object"))?;
+        let host = ws
+            .get("host")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| ActionError::bad_request("Trojan ws.host is required"))?;
+        if host.chars().any(char::is_whitespace) || host.contains(';') {
+            return Err(ActionError::bad_request(
+                "Trojan ws.host must not contain whitespace or ';'",
+            ));
+        }
+        let path = ws
+            .get("path")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| value.starts_with('/'))
+            .ok_or_else(|| ActionError::bad_request("Trojan ws.path must start with '/'"))?;
+        if path.chars().any(char::is_whitespace) || path.contains(';') {
+            return Err(ActionError::bad_request(
+                "Trojan ws.path must not contain whitespace or ';'",
+            ));
+        }
+        if ws
+            .get("client_port")
+            .and_then(Value::as_u64)
+            .is_none_or(|port| !(1..=u16::MAX as u64).contains(&port))
+        {
+            return Err(ActionError::bad_request(
+                "Trojan ws.client_port must be between 1 and 65535",
+            ));
+        }
+        if let Some(listen) = ws.get("listen").and_then(Value::as_str)
+            && listen.chars().any(char::is_whitespace)
+        {
+            return Err(ActionError::bad_request(
+                "Trojan ws.listen must not contain whitespace",
+            ));
+        }
     }
     if let Some(fallback) = settings.get("fallback") {
         let fallback = fallback

@@ -209,7 +209,6 @@ pub(super) async fn import_inbound(
         validate_inbound_id(id)?;
     }
     let protocol = input.get_str("protocol")?;
-    ensure_nodes_support_inbound_protocol(state, &nodes, protocol).await?;
     ensure_node_inbound_capacity(state, &nodes, inbound_id.as_deref()).await?;
     let users = parse_inbound_users(input)?;
     if users.len() > MAX_USERS_PER_INBOUND {
@@ -246,8 +245,14 @@ pub(super) async fn import_inbound(
         let users = ensure_openvpn_user_certificates(state, &settings, users)?;
         (settings, users)
     } else if protocol == "shadowsocks" {
-        (ensure_shadowsocks_server_key(settings), users)
-    } else if matches!(protocol, "vless" | "vmess") {
+        let settings = ensure_shadowsocks_server_key(settings);
+        let settings = if crate::xray_config::uses_xray_engine(protocol, &settings) {
+            ensure_xray_defaults(protocol, settings)
+        } else {
+            settings
+        };
+        (settings, users)
+    } else if crate::xray_config::uses_xray_engine(protocol, &settings) {
         (ensure_xray_defaults(protocol, settings), users)
     } else {
         (settings, users)
@@ -255,6 +260,7 @@ pub(super) async fn import_inbound(
     validate_inbound_settings_size(&settings)?;
     validate_inbound_users_size(&users)?;
     validate_inbound(protocol, &settings, &users)?;
+    ensure_nodes_support_inbound_protocol(state, &nodes, protocol, &settings).await?;
     ensure_node_protocol_uniqueness(state, &nodes, protocol, &settings, inbound_id.as_deref())
         .await?;
     let inbound = state
@@ -410,7 +416,8 @@ pub(super) async fn assign_inbound(
         .into_iter()
         .find(|inbound| inbound.id == id)
     {
-        ensure_nodes_support_inbound_protocol(state, &nodes, &current.protocol).await?;
+        ensure_nodes_support_inbound_protocol(state, &nodes, &current.protocol, &current.settings)
+            .await?;
         ensure_node_protocol_uniqueness(
             state,
             &nodes,
@@ -494,7 +501,7 @@ pub(super) fn parse_inbound_users(
 }
 /// Fill in REALITY private key and short ID when the admin omitted them.
 pub(super) fn ensure_xray_defaults(protocol: &str, mut settings: Value) -> Value {
-    if !matches!(protocol, "vless" | "vmess") {
+    if !crate::xray_config::uses_xray_engine(protocol, &settings) {
         return settings;
     }
     let security = settings

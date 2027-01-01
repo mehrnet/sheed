@@ -13,11 +13,11 @@ pub(super) fn render_shadowsocks(
     let mut maps = Vec::new();
     let mut signature = String::new();
     let mut users_signature = String::new();
-    for inbound in set
-        .inbounds
-        .iter()
-        .filter(|inbound| inbound.protocol == "shadowsocks" && inbound.enabled)
-    {
+    for inbound in set.inbounds.iter().filter(|inbound| {
+        inbound.protocol == "shadowsocks"
+            && inbound.enabled
+            && !crate::xray_config::uses_xray_engine_str(&inbound.protocol, &inbound.settings)
+    }) {
         let settings: serde_json::Value = serde_json::from_str(&inbound.settings)
             .with_context(|| format!("parsing Shadowsocks settings for {}", inbound.id))?;
         let method = settings
@@ -155,7 +155,12 @@ impl Projection {
             .inbounds
             .iter()
             .find(|inbound| {
-                inbound.protocol == "shadowsocks" && inbound_ws_transport(inbound).is_none()
+                inbound.protocol == "shadowsocks"
+                    && inbound_ws_transport(inbound).is_none()
+                    && !crate::xray_config::uses_xray_engine_str(
+                        &inbound.protocol,
+                        &inbound.settings,
+                    )
             })
             .cloned();
         let Some(inbound) = inbound else {

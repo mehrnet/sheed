@@ -392,6 +392,12 @@ impl NodeSummary {
         capabilities_support_protocol(self.capabilities.as_ref(), protocol)
     }
 
+    /// Whether the node can run this inbound definition, including a
+    /// `settings.engine = "xray"` override for protocols with multiple cores.
+    pub fn supports_inbound(&self, protocol: &str, settings: &serde_json::Value) -> bool {
+        capabilities_support_inbound_protocol(self.capabilities.as_ref(), protocol, settings)
+    }
+
     /// Whether the node can run an outbound protocol's egress core. Direct
     /// egress is always available.
     pub fn supports_outbound_protocol(&self, protocol: &str) -> bool {
@@ -399,7 +405,10 @@ impl NodeSummary {
     }
 }
 
-fn inbound_core(protocol: &str) -> Option<&'static str> {
+fn inbound_core(protocol: &str, settings: Option<&serde_json::Value>) -> Option<&'static str> {
+    if settings.is_some_and(|settings| crate::xray_config::uses_xray_engine(protocol, settings)) {
+        return Some("xray");
+    }
     match protocol {
         "wireguard" => Some("wireguard"),
         "amneziawg" => Some("amneziawg"),
@@ -439,7 +448,23 @@ pub fn capabilities_support_protocol(
     let Some(capabilities) = capabilities else {
         return true;
     };
-    let Some(core) = inbound_core(protocol) else {
+    let Some(core) = inbound_core(protocol, None) else {
+        return false;
+    };
+    core_available(capabilities, core)
+}
+
+/// Capability check for one concrete inbound definition, including protocol
+/// engine overrides.
+pub fn capabilities_support_inbound_protocol(
+    capabilities: Option<&serde_json::Value>,
+    protocol: &str,
+    settings: &serde_json::Value,
+) -> bool {
+    let Some(capabilities) = capabilities else {
+        return true;
+    };
+    let Some(core) = inbound_core(protocol, Some(settings)) else {
         return false;
     };
     core_available(capabilities, core)
@@ -456,7 +481,7 @@ pub fn capabilities_support_outbound_protocol(
     if protocol == "direct" {
         return true;
     }
-    let Some(core) = inbound_core(protocol) else {
+    let Some(core) = inbound_core(protocol, None) else {
         return false;
     };
     core_available(capabilities, core)

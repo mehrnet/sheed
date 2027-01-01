@@ -1057,18 +1057,22 @@ fn validate_inbound(inbound: &InboundSpec) -> Result<()> {
     object(&settings, &label)?;
     check_strings(&settings, &label, "")?;
     let users = &inbound.users;
-    match inbound.protocol.as_str() {
-        "wireguard" | "amneziawg" => validate_wireguard(&settings, &label, users)?,
-        "shadowsocks" => validate_shadowsocks(&settings, &label, users)?,
-        "hysteria2" => validate_hysteria2(&settings, &label, users)?,
-        "trojan" => validate_trojan(&settings, &label, users)?,
-        "socks" | "http" | "mixed" => validate_proxy(&settings, &label, users)?,
-        "openvpn" => validate_openvpn(&settings, &label, users)?,
-        "l2tp" => validate_l2tp(&settings, &label, users)?,
-        "l2tp-ipsec" => validate_l2tp_ipsec(&settings, &label, users)?,
-        "ikev2" => validate_ikev2(&settings, &label, users)?,
-        "vless" | "vmess" => validate_xray(&inbound.protocol, &settings, &label, users)?,
-        other => bail!("{label} uses unsupported protocol {other}"),
+    if crate::xray_config::uses_xray_engine(&inbound.protocol, &settings) {
+        validate_xray(&inbound.protocol, &settings, &label, users)?;
+    } else {
+        match inbound.protocol.as_str() {
+            "wireguard" | "amneziawg" => validate_wireguard(&settings, &label, users)?,
+            "shadowsocks" => validate_shadowsocks(&settings, &label, users)?,
+            "hysteria2" => validate_hysteria2(&settings, &label, users)?,
+            "trojan" => validate_trojan(&settings, &label, users)?,
+            "socks" | "http" | "mixed" => validate_proxy(&settings, &label, users)?,
+            "openvpn" => validate_openvpn(&settings, &label, users)?,
+            "l2tp" => validate_l2tp(&settings, &label, users)?,
+            "l2tp-ipsec" => validate_l2tp_ipsec(&settings, &label, users)?,
+            "ikev2" => validate_ikev2(&settings, &label, users)?,
+            "vless" | "vmess" => validate_xray(&inbound.protocol, &settings, &label, users)?,
+            other => bail!("{label} uses unsupported protocol {other}"),
+        }
     }
     for user in users {
         if user.credentials.len() > crate::control::MAX_INBOUND_CREDENTIALS_BYTES {
@@ -1087,10 +1091,10 @@ fn validate_xray(
     label: &str,
     users: &[crate::control::InboundUser],
 ) -> Result<()> {
-    crate::xray_config::parse_settings(protocol, settings)
+    let parsed = crate::xray_config::parse_settings(protocol, settings)
         .map_err(anyhow::Error::msg)
         .with_context(|| format!("{label} has invalid Xray settings"))?;
-    let mut uuids = BTreeSet::new();
+    let mut identities = BTreeSet::new();
     for user in users {
         let credentials: Value = serde_json::from_str(&user.credentials).with_context(|| {
             format!(
@@ -1098,14 +1102,52 @@ fn validate_xray(
                 user.subscription_id
             )
         })?;
-        let uuid = crate::xray_config::validate_user(&credentials)
-            .map_err(anyhow::Error::msg)
-            .with_context(|| format!("{label} user {}", user.subscription_id))?;
-        if !uuids.insert(uuid.to_ascii_lowercase()) {
-            bail!("{label} repeats UUID {uuid}");
+        let identity = match protocol {
+            "vless" | "vmess" => {
+                let uuid =
+                    crate::xray_config::validate_user(&credentials).map_err(anyhow::Error::msg)?;
+                uuid.to_ascii_lowercase()
+            }
+            "trojan" => {
+                credential_field(&credentials, "password", label, user)?.to_ascii_lowercase()
+            }
+            "shadowsocks" => credential_field(&credentials, "u_psk", label, user)?,
+            "socks" | "http" | "mixed" => {
+                if parsed.proxy_auth_userpass {
+                    let username = credential_field(&credentials, "username", label, user)?;
+                    let _ = credential_field(&credentials, "password", label, user)?;
+                    username
+                } else {
+                    continue;
+                }
+            }
+            other => bail!("{label} uses unsupported Xray protocol {other}"),
+        };
+        if !identities.insert(identity.clone()) {
+            bail!("{label} repeats Xray credential {identity}");
         }
     }
     Ok(())
+}
+
+fn credential_field(
+    credentials: &Value,
+    field: &str,
+    label: &str,
+    user: &crate::control::InboundUser,
+) -> Result<String> {
+    credentials
+        .get(field)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "{label} user {} needs credentials.{field}",
+                user.subscription_id
+            )
+        })
 }
 
 fn validate_outbound(outbound: &OutboundSpec) -> Result<()> {
@@ -1255,7 +1297,8 @@ fn validate_outbound(outbound: &OutboundSpec) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn inbound_matches_kind(kind: DataPlaneKind, protocol: &str) -> bool {
+pub(super) fn inbound_matches_kind(kind: DataPlaneKind, protocol: &str, settings: &str) -> bool {
+    let xray_engine = crate::xray_config::uses_xray_engine_str(protocol, settings);
     match kind {
         DataPlaneKind::None => false,
         DataPlaneKind::Wireguard => protocol == "wireguard",
@@ -1263,11 +1306,11 @@ pub(super) fn inbound_matches_kind(kind: DataPlaneKind, protocol: &str) -> bool 
         DataPlaneKind::Openvpn => protocol == "openvpn",
         DataPlaneKind::L2tp => matches!(protocol, "l2tp" | "l2tp-ipsec"),
         DataPlaneKind::Ikev2 => protocol == "ikev2",
-        DataPlaneKind::Shadowsocks => protocol == "shadowsocks",
+        DataPlaneKind::Shadowsocks => protocol == "shadowsocks" && !xray_engine,
         DataPlaneKind::Hysteria2 => protocol == "hysteria2",
-        DataPlaneKind::Trojan => protocol == "trojan",
-        DataPlaneKind::Xray => matches!(protocol, "vless" | "vmess"),
-        DataPlaneKind::Proxy => matches!(protocol, "socks" | "http" | "mixed"),
+        DataPlaneKind::Trojan => protocol == "trojan" && !xray_engine,
+        DataPlaneKind::Xray => xray_engine,
+        DataPlaneKind::Proxy => matches!(protocol, "socks" | "http" | "mixed") && !xray_engine,
     }
 }
 
@@ -1309,7 +1352,7 @@ pub(super) fn validate_kind(projection: &Projection, kind: DataPlaneKind) -> Res
                 inbound.protocol
             );
         }
-        if inbound_matches_kind(kind, &inbound.protocol) {
+        if inbound_matches_kind(kind, &inbound.protocol, &inbound.settings) {
             validate_inbound(inbound)?;
             let settings: Value = serde_json::from_str(&inbound.settings)
                 .with_context(|| format!("parsing inbound {} settings", inbound.id))?;

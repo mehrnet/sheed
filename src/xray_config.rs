@@ -1,5 +1,4 @@
-//! Shared Xray VLESS/VMess settings, validation, and client/server stream
-//! rendering.
+//! Shared Xray settings, validation, and client/server stream rendering.
 //!
 //! Both the panel (validation, share links, client outbounds) and the node
 //! (server configs) use these types so transport and TLS/REALITY fields cannot
@@ -10,7 +9,39 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use curve25519_dalek::montgomery::MontgomeryPoint;
 use serde_json::{Map, Value, json};
 
-pub const SUPPORTED_PROTOCOLS: &[&str] = &["vless", "vmess"];
+pub const SUPPORTED_PROTOCOLS: &[&str] = &[
+    "vless",
+    "vmess",
+    "trojan",
+    "shadowsocks",
+    "socks",
+    "http",
+    "mixed",
+];
+
+/// Protocols that can opt into the Xray core with `settings.engine = "xray"`.
+pub const ENGINE_PROTOCOLS: &[&str] = &["trojan", "shadowsocks", "socks", "http", "mixed"];
+
+/// Whether this inbound should be served by the generic Xray core.
+pub fn uses_xray_engine(protocol: &str, settings: &Value) -> bool {
+    if matches!(protocol, "vless" | "vmess") {
+        return true;
+    }
+    if !ENGINE_PROTOCOLS.contains(&protocol) {
+        return false;
+    }
+    settings
+        .get("engine")
+        .and_then(Value::as_str)
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("xray"))
+}
+
+/// String-settings convenience for node filters.
+pub fn uses_xray_engine_str(protocol: &str, settings: &str) -> bool {
+    serde_json::from_str::<Value>(settings)
+        .ok()
+        .is_some_and(|settings| uses_xray_engine(protocol, &settings))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum XrayNetwork {
@@ -124,6 +155,10 @@ pub struct XraySettings {
     pub ws: XrayWs,
     pub grpc: XrayGrpc,
     pub xhttp: XrayXhttp,
+    pub shadowsocks_method: Option<String>,
+    pub shadowsocks_server_psk: Option<String>,
+    pub proxy_auth_userpass: bool,
+    pub proxy_udp: bool,
 }
 
 impl XraySettings {
@@ -350,7 +385,8 @@ pub fn parse_settings(protocol: &str, settings: &Value) -> Result<XraySettings, 
     if !SUPPORTED_PROTOCOLS.contains(&protocol) {
         return Err(format!("unsupported Xray protocol {protocol}"));
     }
-    let object = settings
+    let normalized = normalize_legacy_ws(protocol, settings)?;
+    let object = normalized
         .as_object()
         .ok_or_else(|| "Xray settings must be a JSON object".to_owned())?;
     let listen = optional_string(object, "listen", "listen")?.unwrap_or_else(|| "0.0.0.0".into());
@@ -408,8 +444,8 @@ pub fn parse_settings(protocol: &str, settings: &Value) -> Result<XraySettings, 
     };
     let flow = optional_string(object, "flow", "flow")?;
     if let Some(flow) = &flow {
-        if protocol != "vless" {
-            return Err("flow is only supported for VLESS".into());
+        if !matches!(protocol, "vless" | "trojan") {
+            return Err("flow is only supported for VLESS or Trojan".into());
         }
         if flow != "xtls-rprx-vision" {
             return Err("flow must be xtls-rprx-vision".into());
@@ -453,9 +489,6 @@ pub fn parse_settings(protocol: &str, settings: &Value) -> Result<XraySettings, 
         );
     }
     if security == XraySecurity::Reality {
-        if !SUPPORTED_PROTOCOLS.contains(&protocol) {
-            return Err("REALITY requires VLESS or VMess".into());
-        }
         if reality.dest.is_empty()
             || reality.server_names.is_empty()
             || reality.private_key.is_empty()
@@ -481,6 +514,33 @@ pub fn parse_settings(protocol: &str, settings: &Value) -> Result<XraySettings, 
             return Err("tls cert and key must be set together".into());
         }
     }
+    let mut shadowsocks_method = None;
+    let mut shadowsocks_server_psk = None;
+    let mut proxy_auth_userpass = false;
+    let mut proxy_udp = true;
+    match protocol {
+        "shadowsocks" => {
+            let method = optional_string(object, "method", "method")?
+                .ok_or_else(|| "Shadowsocks settings need method".to_owned())?;
+            let server_psk = optional_string(object, "server_psk", "server_psk")?
+                .ok_or_else(|| "Shadowsocks settings need server_psk".to_owned())?;
+            shadowsocks_method = Some(method);
+            shadowsocks_server_psk = Some(server_psk);
+        }
+        "socks" | "http" | "mixed" => {
+            let auth = optional_string(object, "auth", "auth")?.unwrap_or_else(|| "none".into());
+            if !matches!(auth.as_str(), "none" | "userpass") {
+                return Err("auth must be none or userpass".into());
+            }
+            proxy_auth_userpass = auth == "userpass";
+            if let Some(value) = object.get("udp") {
+                proxy_udp = value
+                    .as_bool()
+                    .ok_or_else(|| "udp must be boolean".to_owned())?;
+            }
+        }
+        _ => {}
+    }
     Ok(XraySettings {
         listen,
         port,
@@ -496,7 +556,51 @@ pub fn parse_settings(protocol: &str, settings: &Value) -> Result<XraySettings, 
         ws,
         grpc,
         xhttp,
+        shadowsocks_method,
+        shadowsocks_server_psk,
+        proxy_auth_userpass,
+        proxy_udp,
     })
+}
+
+fn normalize_legacy_ws(protocol: &str, settings: &Value) -> Result<Value, String> {
+    if !matches!(protocol, "trojan" | "shadowsocks") || settings.get("network").is_some() {
+        return Ok(settings.clone());
+    }
+    let Some(ws) = crate::control::ws_transport(settings) else {
+        return Ok(settings.clone());
+    };
+    if settings.get("transport").and_then(Value::as_str) == Some("tcp") {
+        return Ok(settings.clone());
+    }
+    ws.validate().map_err(|error| error.to_string())?;
+    let mut out = settings.clone();
+    let object = out
+        .as_object_mut()
+        .ok_or_else(|| "Xray settings must be a JSON object".to_owned())?;
+    object.insert("network".into(), json!("ws"));
+    object.insert(
+        "security".into(),
+        json!(if ws.tls { "tls" } else { "none" }),
+    );
+    if object.get("listen").is_none() && !ws.listen.trim().is_empty() {
+        object.insert("listen".into(), json!(ws.listen));
+    }
+    if object.get("client_host").is_none() {
+        let host = ws
+            .client_host
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or(ws.host.trim());
+        object.insert("client_host".into(), json!(host));
+    }
+    object.insert("client_port".into(), json!(ws.client_port));
+    if ws.tls && object.get("tls").is_none() {
+        object.insert("tls".into(), json!({"server_name": ws.host}));
+    }
+    object.insert("ws".into(), json!({"host": ws.host, "path": ws.path}));
+    Ok(out)
 }
 
 fn parse_tls(object: &Map<String, Value>) -> Result<XrayTls, String> {
@@ -883,11 +987,11 @@ pub fn generate_short_id() -> String {
     hex::encode(bytes)
 }
 
-/// Build a client Xray outbound for one VLESS/VMess user.
+/// Build a client Xray outbound for one Xray-engine user.
 pub fn client_outbound(
     protocol: &str,
     settings: &XraySettings,
-    uuid: &str,
+    credentials: &Value,
     address: &str,
     port: u16,
     remark: &str,
@@ -896,23 +1000,88 @@ pub fn client_outbound(
     let mut outbound_settings = Map::new();
     outbound_settings.insert("address".into(), Value::String(address.to_owned()));
     outbound_settings.insert("port".into(), json!(port));
-    outbound_settings.insert("id".into(), Value::String(uuid.to_owned()));
-    if protocol == "vless" {
-        outbound_settings.insert("encryption".into(), Value::String("none".into()));
-        if let Some(flow) = &settings.flow {
-            outbound_settings.insert("flow".into(), Value::String(flow.clone()));
+    let outbound_protocol = match protocol {
+        "vless" => {
+            let uuid = validate_user(credentials)?;
+            outbound_settings.insert("id".into(), Value::String(uuid));
+            outbound_settings.insert("encryption".into(), Value::String("none".into()));
+            if let Some(flow) = &settings.flow {
+                outbound_settings.insert("flow".into(), Value::String(flow.clone()));
+            }
+            "vless"
         }
-    } else if protocol == "vmess" {
-        outbound_settings.insert(
-            "security".into(),
-            Value::String(settings.vmess_security.clone()),
-        );
-    } else {
-        return Err(format!("unsupported Xray protocol {protocol}"));
-    }
+        "vmess" => {
+            let uuid = validate_user(credentials)?;
+            outbound_settings.insert("id".into(), Value::String(uuid));
+            outbound_settings.insert(
+                "security".into(),
+                Value::String(settings.vmess_security.clone()),
+            );
+            "vmess"
+        }
+        "trojan" => {
+            let password = credentials
+                .get("password")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| "user needs credentials.password".to_owned())?;
+            outbound_settings.insert("password".into(), Value::String(password.to_owned()));
+            if let Some(flow) = &settings.flow {
+                outbound_settings.insert("flow".into(), Value::String(flow.clone()));
+            }
+            "trojan"
+        }
+        "shadowsocks" => {
+            let method = settings
+                .shadowsocks_method
+                .as_deref()
+                .ok_or_else(|| "Shadowsocks settings need method".to_owned())?;
+            let server_psk = settings
+                .shadowsocks_server_psk
+                .as_deref()
+                .ok_or_else(|| "Shadowsocks settings need server_psk".to_owned())?;
+            let user_psk = credentials
+                .get("u_psk")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| "user needs credentials.u_psk".to_owned())?;
+            outbound_settings.insert("method".into(), Value::String(method.to_owned()));
+            outbound_settings.insert(
+                "password".into(),
+                Value::String(format!("{server_psk}:{user_psk}")),
+            );
+            "shadowsocks"
+        }
+        "socks" | "http" | "mixed" => {
+            if settings.proxy_auth_userpass {
+                let username = credentials
+                    .get("username")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(|| "user needs credentials.username".to_owned())?;
+                let password = credentials
+                    .get("password")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(|| "user needs credentials.password".to_owned())?;
+                outbound_settings.insert("user".into(), Value::String(username.to_owned()));
+                outbound_settings.insert("pass".into(), Value::String(password.to_owned()));
+            }
+            if protocol == "mixed" {
+                "socks"
+            } else {
+                protocol
+            }
+        }
+        other => return Err(format!("unsupported Xray protocol {other}")),
+    };
     Ok(json!({
         "tag": remark.trim(),
-        "protocol": protocol,
+        "protocol": outbound_protocol,
         "settings": Value::Object(outbound_settings),
         "streamSettings": stream,
     }))
@@ -1028,7 +1197,7 @@ mod tests {
             )
             .is_err()
         );
-        assert!(parse_settings("trojan", &json!({"port": 443})).is_err());
+        assert!(parse_settings("wireguard", &json!({"port": 443})).is_err());
         assert!(valid_uuid("11111111-1111-4111-8111-111111111111"));
         assert!(!valid_uuid("not-a-uuid"));
         assert!(validate_user(&json!({"uuid": "11111111-1111-4111-8111-111111111111"})).is_ok());
@@ -1055,7 +1224,7 @@ mod tests {
         let outbound = client_outbound(
             "vless",
             &settings,
-            "11111111-1111-4111-8111-111111111111",
+            &json!({"uuid": "11111111-1111-4111-8111-111111111111"}),
             "vpn.example.test",
             443,
             "proxy",

@@ -48,7 +48,11 @@ pub(super) fn plan(projection: &Projection) -> Result<ProtocolPlan<Vec<PlannedTr
     let inbounds: Vec<InboundSpec> = set
         .inbounds
         .iter()
-        .filter(|inbound| inbound.enabled && inbound.protocol == "trojan")
+        .filter(|inbound| {
+            inbound.enabled
+                && inbound.protocol == "trojan"
+                && !crate::xray_config::uses_xray_engine_str(&inbound.protocol, &inbound.settings)
+        })
         .cloned()
         .collect();
     if inbounds.is_empty() {

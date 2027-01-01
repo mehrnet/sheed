@@ -167,7 +167,8 @@ pub(crate) fn subscription_xray_configs(
                 (!group.address.trim().is_empty()).then_some(group.address.as_str())
             });
             let ws = crate::control::ws_transport(&inbound.settings);
-            let xray = if matches!(inbound.protocol.as_str(), "vless" | "vmess") {
+            let xray = if crate::xray_config::uses_xray_engine(&inbound.protocol, &inbound.settings)
+            {
                 let Ok(settings) =
                     crate::xray_config::parse_settings(&inbound.protocol, &inbound.settings)
                 else {
@@ -449,10 +450,12 @@ fn outbound_for(
     port: u64,
     client_address: Option<&str>,
 ) -> Option<Value> {
+    if crate::xray_config::uses_xray_engine(&inbound.protocol, &inbound.settings) {
+        return xray_outbound(inbound, user, address, port);
+    }
     match inbound.protocol.as_str() {
         "shadowsocks" => shadowsocks_outbound(inbound, user, address, port),
         "trojan" => trojan_outbound(inbound, user, address, port),
-        "vless" | "vmess" => xray_outbound(inbound, user, address, port),
         "socks" | "http" => proxy_outbound(inbound, user, address, port),
         "wireguard" => wireguard_outbound(inbound, user, address, port, client_address),
         _ => None,
@@ -467,11 +470,10 @@ fn xray_outbound(
 ) -> Option<Value> {
     let port = u16::try_from(port).ok()?;
     let settings = crate::xray_config::parse_settings(&inbound.protocol, &inbound.settings).ok()?;
-    let uuid = crate::xray_config::validate_user(&user.credentials).ok()?;
     let mut outbound = crate::xray_config::client_outbound(
         &inbound.protocol,
         &settings,
-        &uuid,
+        &user.credentials,
         address,
         port,
         "proxy",
