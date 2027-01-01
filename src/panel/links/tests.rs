@@ -837,7 +837,7 @@ fn xray_engine_trojan_and_shadowsocks_links_use_shared_transport() {
     );
     let mut trojan = trojan;
     trojan.users[0].credentials = json!({"username": "t1", "password": "secret"});
-    let link = trojan_link(&trojan, 7, "vpn.example.test", "Trojan").unwrap();
+    let link = trojan_link_with_group(&trojan, 7, "vpn.example.test", "Trojan", None).unwrap();
     assert!(
         link.starts_with("trojan://secret@edge.example.test:443?"),
         "{link}"
