@@ -18,7 +18,7 @@ connects to its panel; that is the only network dependency.
 | `shadowsocks-go` | pinned upstream release, checksum verified | ready |
 | `hysteria2` | pinned upstream binary, hashes.txt verified | ready |
 | `trojan-go-fork` | pinned community fork V2026.12.06, SHA-256 pinned | ready (amd64; arm64 needs a source build) |
-| `xray` | pinned Xray-core v26.12.31, SHA-256 pinned | ready (VLESS/VMess TCP/WS/gRPC/XHTTP, TLS/REALITY) |
+| `xray` | pinned Xray-core v26.12.31, SHA-256 pinned | ready (Xray-engine protocols, TCP/WS/HTTPUpgrade/gRPC/XHTTP/XDrive/QUIC/KCP/H2/H3, TLS/REALITY, FinalMask, mux) |
 | `iproute2` | Alpine static build, `ip` | ready |
 | `nftables` | Alpine static build, `nft` | ready |
 | `conntrack-tools` | Alpine static build, `conntrack` | ready |

@@ -877,3 +877,89 @@ fn xray_engine_trojan_and_shadowsocks_links_use_shared_transport() {
         "{link}"
     );
 }
+
+#[test]
+fn xray_links_carry_advanced_tls_finalmask_and_new_transports() {
+    let record = xray_record(
+        "vless",
+        json!({
+            "port": 443,
+            "network": "httpupgrade",
+            "security": "tls",
+            "client_host": "edge.example.test",
+            "client_port": 443,
+            "tls": {
+                "server_name": "edge.example.test",
+                "alpn": ["h2", "http/1.1"],
+                "fingerprint": "unsafe",
+                "cipher_suites": "TLS_AES_128_GCM_SHA256",
+                "pinned_peer_cert_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "verify_peer_cert_by_name": ["edge.example.test"],
+                "ech_config_list": "AEhYQw==",
+                "ech_force_query": "full"
+            },
+            "httpupgrade": {"host": "up.example.test", "path": "/up"},
+            "finalmask": {
+                "tcp": [
+                    {"type": "filter", "settings": {"blockedSourceIPs": ["192.0.2.1"]}},
+                    {"type": "fragment", "settings": {
+                        "packets": "tlshello", "length": "100-200", "interval": "10-20", "max_split": "3-6"
+                    }}
+                ]
+            },
+            "fragment_settings": {"xray": {
+                "packets": "tlshello", "length": "200-300", "interval": "20-30"
+            }}
+        }),
+    );
+    let link = vless_link(&record, 7, "origin.example.test", "Xray").unwrap();
+    for expected in [
+        "type=httpupgrade",
+        "headerType=none",
+        "path=%2Fup",
+        "host=up.example.test",
+        "fp=unsafe",
+        "cs=TLS_AES_128_GCM_SHA256",
+        "ech=AEhYQw%3D%3D",
+        "echForceQuery=full",
+        "fm=",
+        "fragment=200-300%2C20-30%2Ctlshello",
+    ] {
+        assert!(link.contains(expected), "missing {expected:?} in {link}");
+    }
+    assert!(link.contains("pcs="), "{link}");
+    assert!(link.contains("pinSHA256="), "{link}");
+    assert!(link.contains("vcn=edge.example.test"), "{link}");
+    assert!(!link.contains("filter"), "{link}");
+
+    let vmess = xray_record(
+        "vmess",
+        json!({
+            "port": 443,
+            "network": "httpupgrade",
+            "security": "tls",
+            "tls": {
+                "server_name": "edge.example.test",
+                "fingerprint": "chrome",
+                "ech_config_list": "AEhYQw==",
+                "ech_force_query": "half"
+            },
+            "httpupgrade": {"host": "up.example.test", "path": "/up"},
+            "finalmask": {"tcp": [{"type": "fragment", "settings": {
+                "packets": "tlshello", "lengths": ["100-200"], "delays": ["10-20"]
+            }}]}
+        }),
+    );
+    let link = vmess_link(&vmess, 7, "origin.example.test", "Xray").unwrap();
+    let encoded = link.strip_prefix("vmess://").unwrap();
+    let payload: Value = serde_json::from_slice(&BASE64.decode(encoded).unwrap()).unwrap();
+    assert_eq!(payload["net"], "httpupgrade");
+    assert_eq!(payload["host"], "up.example.test");
+    assert_eq!(payload["path"], "/up");
+    assert_eq!(payload["fp"], "chrome");
+    assert_eq!(payload["ech"], "AEhYQw==");
+    assert_eq!(payload["echForceQuery"], "half");
+    let fm: Value = serde_json::from_str(payload["fm"].as_str().unwrap()).unwrap();
+    assert!(fm["tcp"][0]["settings"].get("maxSplit").is_none());
+    assert_eq!(fm["tcp"][0]["settings"]["length"], "100-200");
+}

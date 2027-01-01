@@ -225,7 +225,7 @@ pub(crate) fn subscription_xray_configs(
                 continue;
             }
             let client_address = tunnel_client_address(inbound, user, group_address);
-            let generated = outbound_for(inbound, user, &address, port, client_address.as_deref());
+            let generated = outbounds_for(inbound, user, &address, port, client_address.as_deref());
             let variables = template_variables(
                 inbound,
                 user,
@@ -249,8 +249,8 @@ pub(crate) fn subscription_xray_configs(
                     )
                 })
                 .or_else(|| {
-                    generated.map(|outbound| {
-                        crate::panel::links::xray_config_with_outbound(&remark, outbound)
+                    generated.map(|outbounds| {
+                        crate::panel::links::xray_config_with_outbounds(&remark, outbounds)
                     })
                 });
             if let Some(config) = config {
@@ -277,7 +277,7 @@ fn render_template(
     inbound: &InboundRecord,
     raw: Value,
     variables: &BTreeMap<String, Value>,
-    generated: Option<Value>,
+    generated: Option<Vec<Value>>,
     remark: &str,
 ) -> Option<Value> {
     let template = match raw {
@@ -302,29 +302,39 @@ fn render_template(
         .get(INJECT_KEY)
         .and_then(Value::as_bool)
         .unwrap_or(true);
-    if inject && let Some(outbound) = generated {
-        inject_outbound(object, outbound);
+    if inject && let Some(outbounds) = generated {
+        inject_outbounds(object, outbounds);
     }
     Some(config)
 }
 
-fn inject_outbound(object: &mut Map<String, Value>, outbound: Value) {
-    let Some(outbounds) = object.get_mut("outbounds").and_then(Value::as_array_mut) else {
-        object.insert("outbounds".to_owned(), Value::Array(vec![outbound]));
+fn inject_outbounds(object: &mut Map<String, Value>, mut outbounds: Vec<Value>) {
+    if outbounds.is_empty() {
+        return;
+    }
+    let primary = outbounds.remove(0);
+    let extras = outbounds;
+    let Some(existing) = object.get_mut("outbounds").and_then(Value::as_array_mut) else {
+        let mut all = vec![primary];
+        all.extend(extras);
+        object.insert("outbounds".to_owned(), Value::Array(all));
         return;
     };
-    let placeholder = outbounds.iter().position(|item| {
+    let placeholder = existing.iter().position(|item| {
         item.get("tag").and_then(Value::as_str) == Some("proxy") && item.get("protocol").is_none()
     });
     if let Some(index) = placeholder {
-        outbounds[index] = outbound;
+        existing[index] = primary;
+        existing.splice(index + 1..index + 1, extras);
         return;
     }
-    if !outbounds
+    if !existing
         .iter()
         .any(|item| item.get("tag").and_then(Value::as_str) == Some("proxy"))
     {
-        outbounds.insert(0, outbound);
+        let mut insertion = vec![primary];
+        insertion.extend(extras);
+        existing.splice(0..0, insertion);
     }
 }
 
@@ -445,34 +455,35 @@ fn template_variables(
     variables
 }
 
-fn outbound_for(
+fn outbounds_for(
     inbound: &InboundRecord,
     user: &InboundUserRecord,
     address: &str,
     port: u64,
     client_address: Option<&str>,
-) -> Option<Value> {
+) -> Option<Vec<Value>> {
     if crate::xray_config::uses_xray_engine(&inbound.protocol, &inbound.settings) {
-        return xray_outbound(inbound, user, address, port);
+        return xray_outbounds(inbound, user, address, port);
     }
-    match inbound.protocol.as_str() {
+    let outbound = match inbound.protocol.as_str() {
         "shadowsocks" => shadowsocks_outbound(inbound, user, address, port),
         "trojan" => trojan_outbound(inbound, user, address, port),
         "socks" | "http" => proxy_outbound(inbound, user, address, port),
         "wireguard" => wireguard_outbound(inbound, user, address, port, client_address),
         _ => None,
-    }
+    }?;
+    Some(vec![outbound])
 }
 
-fn xray_outbound(
+fn xray_outbounds(
     inbound: &InboundRecord,
     user: &InboundUserRecord,
     address: &str,
     port: u64,
-) -> Option<Value> {
+) -> Option<Vec<Value>> {
     let port = u16::try_from(port).ok()?;
     let settings = crate::xray_config::parse_settings(&inbound.protocol, &inbound.settings).ok()?;
-    let mut outbound = crate::xray_config::client_outbound(
+    crate::xray_config::client_outbounds(
         &inbound.protocol,
         &settings,
         &user.credentials,
@@ -480,9 +491,7 @@ fn xray_outbound(
         port,
         "proxy",
     )
-    .ok()?;
-    outbound["tag"] = Value::String("proxy".into());
-    Some(outbound)
+    .ok()
 }
 
 fn tunnel_client_address(

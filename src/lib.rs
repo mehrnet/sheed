@@ -17,6 +17,7 @@ pub mod update;
 pub mod url_util;
 mod validation;
 pub mod xray_config;
+mod xray_finalmask;
 
 pub const VERSION: &str = update::VERSION;
 

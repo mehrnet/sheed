@@ -618,34 +618,89 @@ protocols:
 {
   "port": 443,
   "listen": "0.0.0.0",
-  "network": "ws",
-  "security": "tls",
+  "network": "xhttp",
+  "security": "reality",
   "client_host": "edge.example.com",
   "client_port": 443,
   "flow": "xtls-rprx-vision",
-  "tls": {"server_name": "edge.example.com", "cert_pem": "...", "key_pem": "..."},
+  "encryption": "none",
+  "tls": {
+    "server_name": "edge.example.com",
+    "cert_pem": "...",
+    "key_pem": "...",
+    "alpn": ["h2", "http/1.1"],
+    "fingerprint": "chrome",
+    "pinned_peer_cert_sha256": "...",
+    "verify_peer_cert_by_name": ["edge.example.com"],
+    "ech_config_list": "...",
+    "ech_force_query": "full",
+    "cipher_suites": "..."
+  },
   "reality": {
     "dest": "example.com:443",
     "server_names": ["example.com"],
     "private_key": "<base64url x25519>",
-    "short_ids": ["0123456789abcdef"]
+    "short_ids": ["0123456789abcdef"],
+    "mldsa65_seed": "<32-byte base64url>",
+    "mldsa65_verify": "<1952-byte base64url>"
   },
-  "ws": {"host": "cdn.example.com", "path": "/ws"},
-  "grpc": {"service_name": "svc", "authority": "cdn.example.com", "multi_mode": false},
-  "xhttp": {"host": "cdn.example.com", "path": "/x", "mode": "auto"}
+  "ws": {"host": "cdn.example.com", "path": "/ws", "headers": {}, "heartbeat_period": 15},
+  "httpupgrade": {"host": "cdn.example.com", "path": "/up"},
+  "grpc": {
+    "service_name": "svc",
+    "authority": "cdn.example.com",
+    "multi_mode": false,
+    "idle_timeout": 60,
+    "health_check_timeout": 20,
+    "permit_without_stream": false
+  },
+  "xhttp": {
+    "host": "cdn.example.com",
+    "path": "/x",
+    "mode": "auto",
+    "extra": {"scMaxEachPostBytes": "100-200", "xmux": {"maxConcurrency": "4-8"}},
+    "download_settings": {"address": "download.example.com", "port": 443, "network": "ws"}
+  },
+  "xdrive": {"remote_folder": "/x", "service": "s3", "secrets": ["..."]},
+  "quic": {"security": "secret", "key": "/key", "header_type": "none"},
+  "kcp": {"mtu": 1350, "tti": 50, "uplink_capacity": 5, "downlink_capacity": 20},
+  "h2": {"host": "h2.example.com", "path": "/h2", "headers": {"X-Test": "1"}},
+  "tcp": {"header_type": "http"},
+  "mux": {"enabled": true, "concurrency": 8, "xudp_concurrency": 16},
+  "sockopt": {"domainStrategy": "ForceIP"},
+  "finalmask": {
+    "tcp": [{"type": "fragment", "settings": {
+      "packets": "tlshello", "lengths": ["100-200"], "delays": ["10-20"]
+    }}],
+    "udp": [{"type": "noise", "settings": {"noise": [{"type": "str", "packet": "hi"}]}}]
+  }
 }
 ```
+
+Transports cover TCP/RAW, WebSocket, HTTPUpgrade, gRPC/GUN, XHTTP/SplitHTTP,
+XDrive, QUIC, KCP, H2, and H3. XHTTP accepts the full `extra` option map
+including XMUX and `downloadSettings`. Legacy `fragment_settings.xray` and
+`noise_settings.xray` are emitted on client configs as a `freedom` dialer
+outbound plus `sockopt.dialerProxy`; nodes only use server-side stream options.
+FinalMask is normalized to Xray field names, and server-only `filter` layers
+stay in node configs while being stripped from links and client configs. Mux
+and sockopt settings are applied to client outbounds.
 
 VLESS/VMess users carry `{"uuid": "<UUID>"}` credentials; Trojan users use
 `password`, Shadowsocks users use `u_psk` with inbound `method`/`server_psk`,
 and SOCKS/HTTP/mixed use `username`/`password` when `auth = "userpass"`.
 Legacy Trojan/Shadowsocks `transport = "websocket"` + `ws` settings are
 normalized to Xray WebSocket/TLS when `engine = "xray"`. `flow =
-"xtls-rprx-vision"` is valid for VLESS or Trojan over TCP with TLS or REALITY. When `security = "tls"` has no
-`tls.cert_pem`/`key_pem` or `cert`/`key` pair, the node listens in plaintext and
-expects external TLS termination (CDN or reverse proxy); the generated client
-links still advertise TLS using `tls.server_name`/transport host and
-`client_host`/`client_port`. REALITY always terminates on the node.
+"xtls-rprx-vision"` is valid for VLESS or Trojan over TCP with TLS or REALITY.
+For VLESS, `decryption` is rendered on the node and `encryption` on clients; a
+non-`none` decryption requires a client encryption value. REALITY supports
+`mldsa65Seed`/`mldsa65Verify` pairs (32-byte seed and 1952-byte public key,
+base64url); a verify value without a seed is rejected. When `security = "tls"`
+has no `tls.cert_pem`/`key_pem` or `cert`/`key` pair, the node listens in
+plaintext and expects external TLS termination (CDN or reverse proxy); the
+generated client links still advertise TLS using
+`tls.server_name`/transport host and `client_host`/`client_port`. REALITY
+always terminates on the node.
 
 Each rendered process enables Xray `StatsService` and policy level-0 user
 counters. User emails are `sub:<id>`; `xray_stats` polls the local API with the
