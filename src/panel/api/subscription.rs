@@ -746,6 +746,7 @@ fn resolve_subscription_format(
     let user_agent = headers
         .get(header::USER_AGENT)
         .and_then(|value| value.to_str().ok());
+    let explicit_format = query.format.is_some();
     let mut effective_format = query
         .format
         .as_deref()
@@ -756,8 +757,9 @@ fn resolve_subscription_format(
     }
     let accepts_html = wants_html(headers);
     let needs_xray = if serviceable
-        && (effective_format.as_deref() == Some("hybrid")
-            || (effective_format.is_none() && !accepts_html))
+        && !accepts_html
+        && (matches!(effective_format.as_deref(), Some("hybrid" | "xray"))
+            || effective_format.is_none())
     {
         Some(crate::panel::xray::xray_required(
             catalog,
@@ -769,6 +771,10 @@ fn resolve_subscription_format(
         None
     };
     if effective_format.as_deref() == Some("hybrid") && needs_xray == Some(false) {
+        effective_format = Some("base64".to_owned());
+    }
+    if !explicit_format && effective_format.as_deref() == Some("xray") && needs_xray == Some(false)
+    {
         effective_format = Some("base64".to_owned());
     }
     if effective_format.is_none() && !accepts_html {

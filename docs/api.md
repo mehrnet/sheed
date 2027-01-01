@@ -1089,14 +1089,18 @@ Without a format and with no matching user-agent rule, browser requests
 or a custom template), otherwise `base64`. Use `?format=json` for the full
 subscription descriptor. `?format=wireguard` returns a WireGuard profile instead:
 
-Built-in default user-agent rules select `xray` for Xray-core clients that do
-not parse SIP003 `plugin` queries from `ss://` links (v2rayNG, v2RayTun, V2Box,
-Happ, Streisand, and Ktor), `base64` for clients that implement
+Built-in default user-agent rules mark Xray-core clients that do not parse
+SIP003 `plugin` queries from `ss://` links (v2rayNG, v2RayTun, V2Box, Happ,
+Streisand, and Ktor) as `xray`-preferred, `base64` for clients that implement
 `v2ray-plugin` (v2rayN, Hiddify, NekoBox, Karing, Shadowrocket, sing-box, and
-Clash/Mihomo), `hybrid` for Bamdad, and `html` for Mozilla browsers. An admin
-`user_agent_rules` list replaces the built-in policy; storing an empty array
-disables it. An explicit `?format=` parameter always overrides user-agent
-selection for every client.
+Clash/Mihomo), `hybrid` for Bamdad, and `html` for Mozilla browsers. An
+Xray-preferred user-agent rule is adaptive: those clients receive Xray JSON
+only when the selected inbounds actually need an Xray-only config (such as
+Shadowsocks WebSocket or a custom template); otherwise they receive standard
+`base64` share links, so VLESS/Trojan WebSocket TLS subscriptions import as
+normal links. An admin `user_agent_rules` list replaces the built-in policy;
+storing an empty array disables it. An explicit `?format=` parameter always
+overrides user-agent selection for every client.
 
 * One `[Interface]` per subscription, because it shares one client keypair
   across its WireGuard inbounds.

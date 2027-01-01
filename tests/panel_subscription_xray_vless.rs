@@ -628,3 +628,114 @@ async fn xray_advanced_settings_flow_to_links_and_outbounds(pool: sqlx::PgPool) 
     assert_eq!(outbounds[1]["protocol"], "freedom");
     assert_eq!(outbounds[1]["settings"]["fragment"]["interval"], "20-30");
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn v2rayng_gets_share_links_when_xray_json_is_not_required(pool: sqlx::PgPool) {
+    let (app, token) = subscription_app(&pool, &"44".repeat(32), "vpn.test").await;
+    let vless_id = import_inbound_id(
+        &app,
+        &token,
+        json!({
+            "name": "VLESS WS TLS",
+            "protocol": "vless",
+            "settings": {
+                "port": 8443,
+                "network": "ws",
+                "security": "tls",
+                "client_host": "edge.example.test",
+                "client_port": 443,
+                "tls": {"server_name": "edge.example.test", "alpn": ["http/1.1"]},
+                "ws": {"host": "edge.example.test", "path": "/api/v1/stream"}
+            },
+            "node_ids": [NODE_ID],
+            "users": [{
+                "subscription_id": 1,
+                "credentials": {"uuid": "11111111-1111-4111-8111-111111111111"},
+                "enabled": true
+            }],
+            "enabled": true
+        }),
+    )
+    .await;
+    let trojan_id = import_inbound_id(
+        &app,
+        &token,
+        json!({
+            "name": "Trojan WS TLS",
+            "protocol": "trojan",
+            "settings": {
+                "port": 28443,
+                "transport": "websocket",
+                "ws": {
+                    "host": "trojan.example.test",
+                    "path": "/api/v1/trojan",
+                    "client_port": 443,
+                    "tls": true
+                }
+            },
+            "node_ids": [NODE_ID],
+            "users": [{
+                "subscription_id": 1,
+                "credentials": {"username": "t1", "password": "trojan-secret"},
+                "enabled": true
+            }],
+            "enabled": true
+        }),
+    )
+    .await;
+    let outbound_id = import_direct_outbound(&app, &token).await;
+    let (_, granted) = import_and_apply_template(
+        &app,
+        &token,
+        json!({
+            "name": "Standard Xray links template",
+            "description": "VLESS and Trojan WS TLS",
+            "quota_bytes": 10737418240u64,
+            "validity_seconds": 2592000,
+            "burnable": true,
+            "inbound_ids": [vless_id, trojan_id],
+            "outbound_ids": [outbound_id.clone()],
+            "enabled": true
+        }),
+        1,
+    )
+    .await;
+    set_default_route(&app, &token, 1, &outbound_id).await;
+    let base = subscription_path(granted["subscription_url"].as_str().unwrap());
+
+    let response = app
+        .clone()
+        .oneshot(
+            request("GET", &base)
+                .header("user-agent", "v2rayNG/1.10.12")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok()),
+        Some("text/plain; charset=utf-8")
+    );
+    let payload = body_text(response).await;
+    let links = String::from_utf8(BASE64.decode(payload.trim()).unwrap()).unwrap();
+    assert!(links.contains("vless://"), "{links}");
+    assert!(links.contains("trojan://"), "{links}");
+
+    let response = app
+        .oneshot(
+            request("GET", &format!("{base}?format=xray"))
+                .header("user-agent", "v2rayNG/1.10.12")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let configs: Value = serde_json::from_str(&body_text(response).await).unwrap();
+    assert_eq!(configs.as_array().unwrap().len(), 2);
+}
