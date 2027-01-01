@@ -80,10 +80,12 @@ pub fn merge_settings(base: &Value, override_value: &Value) -> Value {
 /// Built-in subscription client policy.
 ///
 /// Xray-core clients that do not parse SIP003 `plugin` options from `ss://`
-/// links receive full Xray JSON configs. Clients that implement
-/// `v2ray-plugin` keep receiving share links, Bamdad receives the adaptive
-/// hybrid format, and browser navigations get the HTML page. Admin rules
-/// replace this list; an explicit empty array disables it.
+/// links request full Xray JSON configs through the `xray` rule. The API
+/// serves those clients share links instead when the selected inbounds do not
+/// need Xray-only output. Clients that implement `v2ray-plugin` keep receiving
+/// share links, Bamdad receives the adaptive hybrid format, and browser
+/// navigations get the HTML page. Admin rules replace this list; an explicit
+/// empty array disables it.
 pub fn default_settings() -> Value {
     json!({
         "user_agent_rules": [
