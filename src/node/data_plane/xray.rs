@@ -472,6 +472,14 @@ mod tests {
             address: String::new(),
             fwmark: 10_020_001,
         }];
+        projection.routes = vec![crate::control::PolicyRoute {
+            subscription_id: 7,
+            fwmark: 107,
+            inbound_id: Some(inbound.id.clone()),
+            outbound_id: "direct".into(),
+            blackhole: false,
+        }];
+        projection.routes_authoritative = true;
         let planned = match plan(&projection).unwrap() {
             ProtocolPlan::Apply(items) => items,
             _ => panic!("expected apply plan"),
@@ -522,6 +530,14 @@ mod tests {
             address: String::new(),
             fwmark: 10_020_002,
         }];
+        projection.routes = vec![crate::control::PolicyRoute {
+            subscription_id: 7,
+            fwmark: 107,
+            inbound_id: Some(inbound.id.clone()),
+            outbound_id: "direct".into(),
+            blackhole: false,
+        }];
+        projection.routes_authoritative = true;
         let planned = match plan(&projection).unwrap() {
             ProtocolPlan::Apply(items) => items,
             _ => panic!("expected apply plan"),
