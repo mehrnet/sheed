@@ -1043,7 +1043,11 @@ mod tests {
                 "port": 443,
                 "network": "tcp",
                 "security": "tls",
-                "tls": {"server_name": "vpn.example.test"},
+                "tls": {
+                    "server_name": "vpn.example.test",
+                    "cert_pem": "CERT",
+                    "key_pem": "KEY"
+                },
                 "flow": "xtls-rprx-vision"
             }),
         )
