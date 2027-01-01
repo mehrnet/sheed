@@ -304,6 +304,7 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 | `inbounds.import` | `nodes.write` | `inbound_id` (advanced), `name`, `protocol` (`wireguard`/`amneziawg`/`openvpn`/`shadowsocks`/`hysteria2`/`trojan`/`vless`/`vmess`/`socks`/`http`/`mixed`/`l2tp`/`l2tp-ipsec`/`ikev2`), `settings` (JSON), `node_ids` (JSON), `users` (JSON), `enabled` | Creates or fully replaces an inbound and its user credentials, then syncs assigned nodes. |
 | `inbounds.import` (Shadowsocks WS) | `nodes.write` | Same fields; set `settings.transport = "websocket"` and `settings.ws = {host, path, upstream_port, client_port, tls}` | Runs a loopback `shadowsocks-go` listener behind a public `v2ray-plugin` WebSocket transport. Generated links use SIP003 `plugin=v2ray-plugin;...` options. |
 | `inbounds.import` (Xray) | `nodes.write` | `protocol` is `vless` or `vmess`; settings include `port`, `network` (`tcp`/`ws`/`grpc`/`xhttp`), `security` (`none`/`tls`/`reality`), optional `flow`, `client_host`/`client_port`, `tls`, `reality`, and transport objects; users carry `credentials.uuid` | Runs Xray per VLESS/VMess inbound with TCP/WS/gRPC/XHTTP and TLS/REALITY. REALITY keys and short IDs are generated when omitted. |
+| `inbounds.import` (Xray engine override) | `nodes.write` | Set `settings.engine = "xray"` on `trojan`, `shadowsocks`, `socks`, `http`, or `mixed`; the same Xray transport/security fields apply. Trojan credentials use `password`, Shadowsocks uses `method`/`server_psk` plus per-user `u_psk`, and proxy credentials use `username`/`password` for `auth = "userpass"`. Legacy Trojan/Shadowsocks `transport = "websocket"` + `ws` settings are normalized to Xray WS/TLS. | Routes those inbounds through the generic Xray core while keeping each protocol's existing native core as the default. |
 | `inbounds.assign` | `nodes.write` | `inbound_id`, `node_ids` (JSON) | Replaces the nodes that receive the inbound. |
 | `inbounds.set_enabled` | `nodes.write` | `inbound_id`, `enabled` | Enables/disables the inbound on all assigned nodes without deleting credentials. |
 | `inbounds.delete` | `nodes.write` | `inbound_id` | Danger; removes the inbound and credentials from assigned nodes. |
@@ -1130,10 +1131,14 @@ ss://…@test.m2x.ir:443?plugin=v2ray-plugin%3Btls%3Bhost%3Dtest.m2x.ir%3Bpath%3
 ```
 
 Xray VLESS and VMess inbounds produce `vless://` and `vmess://` links with the
-configured TCP/WS/gRPC/XHTTP transport and TLS/REALITY parameters. Xray
-outbounds are emitted with the current flat `settings` schema used by Xray
-v26+. `reality.private_key` is stored on the panel; the public key is derived
-for links and client configs.
+configured TCP/WS/gRPC/XHTTP transport and TLS/REALITY parameters. Trojan and
+proxy inbounds with `engine = "xray"` produce their normal `trojan://`,
+`socks5://`, and `http://` links using the same Xray transport and TLS/REALITY
+parameters. Shadowsocks with `engine = "xray"` produces an `ss://` link for
+plain TCP or `v2ray-plugin` WebSocket links; other Xray-only transports are
+available through `?format=xray`. Xray outbounds are emitted with the current
+flat `settings` schema used by Xray v26+. `reality.private_key` is stored on the
+panel; the public key is derived for links and client configs.
 
 Hysteria 2 inbounds produce `hysteria2://<user>:<password>@<host>:<port>/?...#<name>`
 with `sni`, `insecure`, and salamander `obfs` parameters from the settings.
@@ -1162,9 +1167,9 @@ no longer part of the supported format set. Use `xray` for Xray JSON and
 `?format=xray` returns an array of complete Xray JSON configs, one per subscription
 inbound and public node. It generates standard Xray outbounds for Shadowsocks,
 Trojan WebSocket, VLESS, VMess, WireGuard, SOCKS5, and HTTP inbounds; other
-protocols can supply their own config. VLESS/VMess outbounds use the flat Xray
-`settings` schema and carry the same WS/gRPC/XHTTP and TLS/REALITY parameters as
-the share link. WireGuard peers use the client key, server public key,
+protocols can supply their own config. VLESS/VMess outbounds and any inbound
+using `engine = "xray"` use the flat Xray `settings` schema and carry the same
+WS/gRPC/XHTTP and TLS/REALITY parameters as the share link. WireGuard peers use the client key, server public key,
 preshared key, keepalive, MTU, and shared-port client address from the subscription.
 This is the format for clients that import full Xray profiles, such as Happ,
 Streisand, and Ktor.
