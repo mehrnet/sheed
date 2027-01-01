@@ -136,8 +136,8 @@ fn xray_generates_a_unique_uuid_credential() {
     let CredentialOutcome::Generated(first) = first else {
         panic!("expected generated VLESS credential");
     };
-    let uuid = first["uuid"].as_str().unwrap();
-    assert!(crate::xray_config::valid_uuid(uuid));
+    let uuid = first["uuid"].as_str().unwrap().to_owned();
+    assert!(crate::xray_config::valid_uuid(&uuid));
     let CredentialOutcome::Generated(second) =
         generate_outcome("vmess", &json!({}), &[first], None)
     else {

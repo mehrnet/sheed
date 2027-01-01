@@ -507,10 +507,10 @@ fn parse_tls(object: &Map<String, Value>) -> Result<XrayTls, String> {
         validate_host(server_name, "tls.server_name")?;
     }
     for (value, label) in [(&out.cert, "tls.cert"), (&out.key, "tls.key")] {
-        if let Some(value) = value {
-            if value.chars().any(char::is_control) {
-                return Err(format!("{label} contains control characters"));
-            }
+        if let Some(value) = value
+            && value.chars().any(char::is_control)
+        {
+            return Err(format!("{label} contains control characters"));
         }
     }
     if let Some(value) = tls.get("alpn") {
@@ -646,13 +646,12 @@ fn parse_grpc(object: &Map<String, Value>, network: XrayNetwork) -> Result<XrayG
         out.service_name =
             optional_string(grpc, "service_name", "grpc.service_name")?.unwrap_or_default();
         out.authority = optional_string(grpc, "authority", "grpc.authority")?;
-        if let Some(authority) = &out.authority {
-            if authority
+        if let Some(authority) = &out.authority
+            && authority
                 .chars()
                 .any(|ch| ch.is_whitespace() || ch.is_control())
-            {
-                return Err("grpc.authority must not contain whitespace or control".into());
-            }
+        {
+            return Err("grpc.authority must not contain whitespace or control".into());
         }
         if let Some(value) = grpc.get("multi_mode") {
             out.multi_mode = value

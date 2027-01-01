@@ -49,7 +49,7 @@ struct PlannedListener<'a> {
     users: Vec<&'a InboundUser>,
 }
 
-pub(super) fn plan(projection: &Projection) -> Result<ProtocolPlan<Vec<PlannedXray>>> {
+fn plan(projection: &Projection) -> Result<ProtocolPlan<Vec<PlannedXray>>> {
     let Some(set) = projection.inbounds.as_ref() else {
         return Ok(ProtocolPlan::Keep);
     };
