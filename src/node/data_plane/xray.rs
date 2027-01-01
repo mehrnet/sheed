@@ -666,4 +666,113 @@ mod tests {
             "/x"
         );
     }
+    #[test]
+    fn renders_engine_xray_existing_protocols() {
+        let (_dir, instance) = instance();
+        let mut projection = Projection::new(&instance, crate::id::new())
+            .unwrap()
+            .unwrap();
+        let make = |id: &str, protocol: &str, settings: Value, credentials: Value| InboundSpec {
+            id: id.into(),
+            name: id.into(),
+            protocol: protocol.into(),
+            enabled: true,
+            settings: settings.to_string(),
+            users: vec![InboundUser {
+                subscription_id: 7,
+                enabled: true,
+                credentials: credentials.to_string(),
+            }],
+        };
+        let trojan = make(
+            "trojan-x",
+            "trojan",
+            json!({
+                "engine": "xray",
+                "port": 443,
+                "network": "ws",
+                "security": "tls",
+                "ws": {"host": "cdn.example.test", "path": "/t"}
+            }),
+            json!({"username": "t1", "password": "tpw"}),
+        );
+        let shadowsocks = make(
+            "ss-x",
+            "shadowsocks",
+            json!({
+                "engine": "xray",
+                "port": 8388,
+                "method": "2022-blake3-aes-128-gcm",
+                "server_psk": "qQln3GlVCZi5iJUObJVNCw=="
+            }),
+            json!({"username": "s1", "u_psk": "oE/s2z9Q8EWORAB8B3UCxw=="}),
+        );
+        let socks = make(
+            "socks-x",
+            "socks",
+            json!({
+                "engine": "xray",
+                "port": 1080,
+                "auth": "userpass",
+                "udp": true
+            }),
+            json!({"username": "p1", "password": "ppw"}),
+        );
+        let inbounds = vec![trojan, shadowsocks, socks];
+        projection.inbounds = Some(crate::control::InboundSet {
+            node_id: crate::id::new(),
+            epoch: 1,
+            generation: 1,
+            inbounds: inbounds.clone(),
+        });
+        for (index, inbound) in inbounds.iter().enumerate() {
+            let port = 21000 + index as u16;
+            projection.groups.push(ListenerGroup {
+                inbound_id: inbound.id.clone(),
+                outbound_id: "direct".into(),
+                port,
+                address: String::new(),
+                fwmark: 10_021_000 + u64::from(port),
+            });
+            projection.routes.push(crate::control::PolicyRoute {
+                subscription_id: 7,
+                fwmark: 107,
+                inbound_id: Some(inbound.id.clone()),
+                outbound_id: "direct".into(),
+                blackhole: false,
+            });
+        }
+        projection.routes_authoritative = true;
+        let planned = match plan(&projection).unwrap() {
+            ProtocolPlan::Apply(items) => items,
+            _ => panic!("expected apply plan"),
+        };
+        assert_eq!(planned.len(), 3);
+        let configs: Vec<Value> = planned
+            .iter()
+            .map(|item| serde_json::from_str(&item.config).unwrap())
+            .collect();
+        let config_for = |protocol: &str| {
+            configs
+                .iter()
+                .find(|config| config["inbounds"][0]["protocol"] == protocol)
+                .unwrap()
+        };
+        let trojan_config = config_for("trojan");
+        assert_eq!(
+            trojan_config["inbounds"][0]["settings"]["clients"][0]["password"],
+            "tpw"
+        );
+        let ss_config = config_for("shadowsocks");
+        assert_eq!(
+            ss_config["inbounds"][0]["settings"]["clients"][0]["password"],
+            "oE/s2z9Q8EWORAB8B3UCxw=="
+        );
+        let socks_config = config_for("socks");
+        assert_eq!(socks_config["inbounds"][0]["settings"]["auth"], "password");
+        assert_eq!(
+            socks_config["inbounds"][0]["settings"]["accounts"][0]["user"],
+            "p1"
+        );
+    }
 }

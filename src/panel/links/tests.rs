@@ -814,3 +814,66 @@ fn xray_group_link_uses_the_listener_group_port() {
     .unwrap();
     assert!(link.contains("@vpn.example.test:20443?"), "{link}");
 }
+
+#[test]
+fn xray_engine_trojan_and_shadowsocks_links_use_shared_transport() {
+    let key = "qMZUvkpk0WGUMX1H1cVIlvLjl37XLxCNL3htgsfdyFY";
+    let trojan = xray_record(
+        "trojan",
+        json!({
+            "engine": "xray",
+            "port": 443,
+            "network": "xhttp",
+            "security": "reality",
+            "client_host": "edge.example.test",
+            "xhttp": {"host": "cdn.example.test", "path": "/t", "mode": "auto"},
+            "reality": {
+                "dest": "example.com:443",
+                "server_names": ["example.com"],
+                "private_key": key,
+                "short_ids": ["0123456789abcdef"]
+            }
+        }),
+    );
+    let mut trojan = trojan;
+    trojan.users[0].credentials = json!({"username": "t1", "password": "secret"});
+    let link = trojan_link(&trojan, 7, "vpn.example.test", "Trojan").unwrap();
+    assert!(
+        link.starts_with("trojan://secret@edge.example.test:443?"),
+        "{link}"
+    );
+    assert!(link.contains("security=reality"), "{link}");
+    assert!(link.contains("type=xhttp"), "{link}");
+    assert!(link.contains("sni=example.com"), "{link}");
+    assert!(link.contains("pbk="), "{link}");
+
+    let shadowsocks = xray_record(
+        "shadowsocks",
+        json!({
+            "engine": "xray",
+            "port": 8388,
+            "method": "2022-blake3-aes-128-gcm",
+            "server_psk": "qQln3GlVCZi5iJUObJVNCw==",
+            "network": "ws",
+            "security": "tls",
+            "client_host": "ss.example.test",
+            "client_port": 443,
+            "tls": {"server_name": "ss.example.test"},
+            "ws": {"host": "cdn.example.test", "path": "/ss"}
+        }),
+    );
+    let mut shadowsocks = shadowsocks;
+    shadowsocks.users[0].credentials = json!({
+        "username": "s1",
+        "u_psk": "oE/s2z9Q8EWORAB8B3UCxw=="
+    });
+    let link = shadowsocks_link(&shadowsocks, 7, "vpn.example.test", "SS").unwrap();
+    assert!(
+        link.starts_with("ss://2022-blake3-aes-128-gcm:qQln3GlVCZi5iJUObJVNCw%3D%3D:oE%2Fs2z9Q8EWORAB8B3UCxw%3D%3D@ss.example.test:443?plugin="),
+        "{link}"
+    );
+    assert!(
+        link.contains("v2ray-plugin%3Btls%3Bhost%3Dcdn.example.test%3Bpath%3D%2Fss%3Bmux%3D0"),
+        "{link}"
+    );
+}

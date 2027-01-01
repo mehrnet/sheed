@@ -1177,6 +1177,123 @@ mod tests {
     }
 
     #[test]
+    fn engine_override_normalizes_legacy_and_structured_settings() {
+        let legacy_trojan = json!({
+            "engine": "xray",
+            "port": 8443,
+            "transport": "websocket",
+            "ws": {
+                "host": "edge.example.test",
+                "path": "/trojan",
+                "client_port": 443,
+                "tls": true
+            }
+        });
+        assert!(uses_xray_engine("trojan", &legacy_trojan));
+        assert!(!uses_xray_engine("trojan", &json!({"port": 8443})));
+        let parsed = parse_settings("trojan", &legacy_trojan).unwrap();
+        assert_eq!(parsed.network, XrayNetwork::Ws);
+        assert_eq!(parsed.security, XraySecurity::Tls);
+        assert_eq!(parsed.ws.path, "/trojan");
+        assert_eq!(parsed.advertised_host(), Some("edge.example.test"));
+        assert_eq!(parsed.client_port, Some(443));
+
+        let legacy_ss = json!({
+            "engine": "xray",
+            "port": 8388,
+            "method": "2022-blake3-aes-128-gcm",
+            "server_psk": "qQln3GlVCZi5iJUObJVNCw==",
+            "transport": "websocket",
+            "ws": {
+                "host": "cdn.example.test",
+                "path": "/ss",
+                "client_port": 443,
+                "tls": true
+            }
+        });
+        let parsed_ss = parse_settings("shadowsocks", &legacy_ss).unwrap();
+        assert_eq!(parsed_ss.network, XrayNetwork::Ws);
+        assert_eq!(parsed_ss.security, XraySecurity::Tls);
+        assert_eq!(
+            parsed_ss.shadowsocks_method.as_deref(),
+            Some("2022-blake3-aes-128-gcm")
+        );
+
+        let proxy = parse_settings(
+            "socks",
+            &json!({"engine": "xray", "port": 1080, "auth": "userpass", "udp": false}),
+        )
+        .unwrap();
+        assert!(proxy.proxy_auth_userpass);
+        assert!(!proxy.proxy_udp);
+    }
+
+    #[test]
+    fn builds_outbounds_for_existing_xray_protocols() {
+        let trojan = parse_settings(
+            "trojan",
+            &json!({"engine": "xray", "port": 443, "network": "ws", "security": "tls"}),
+        )
+        .unwrap();
+        let outbound = client_outbound(
+            "trojan",
+            &trojan,
+            &json!({"username": "t1", "password": "secret"}),
+            "edge.example.test",
+            443,
+            "proxy",
+        )
+        .unwrap();
+        assert_eq!(outbound["protocol"], "trojan");
+        assert_eq!(outbound["settings"]["password"], "secret");
+        assert_eq!(outbound["streamSettings"]["network"], "ws");
+
+        let ss = parse_settings(
+            "shadowsocks",
+            &json!({
+                "engine": "xray",
+                "port": 8388,
+                "method": "2022-blake3-aes-128-gcm",
+                "server_psk": "qQln3GlVCZi5iJUObJVNCw=="
+            }),
+        )
+        .unwrap();
+        let outbound = client_outbound(
+            "shadowsocks",
+            &ss,
+            &json!({"username": "u1", "u_psk": "oE/s2z9Q8EWORAB8B3UCxw=="}),
+            "ss.example.test",
+            8388,
+            "proxy",
+        )
+        .unwrap();
+        assert_eq!(outbound["protocol"], "shadowsocks");
+        assert_eq!(outbound["settings"]["method"], "2022-blake3-aes-128-gcm");
+        assert_eq!(
+            outbound["settings"]["password"],
+            "qQln3GlVCZi5iJUObJVNCw==:oE/s2z9Q8EWORAB8B3UCxw=="
+        );
+
+        let proxy = parse_settings(
+            "socks",
+            &json!({"engine": "xray", "port": 1080, "auth": "userpass"}),
+        )
+        .unwrap();
+        let outbound = client_outbound(
+            "socks",
+            &proxy,
+            &json!({"username": "u1", "password": "p1"}),
+            "proxy.example.test",
+            1080,
+            "proxy",
+        )
+        .unwrap();
+        assert_eq!(outbound["protocol"], "socks");
+        assert_eq!(outbound["settings"]["user"], "u1");
+        assert_eq!(outbound["settings"]["pass"], "p1");
+    }
+
+    #[test]
     fn rejects_invalid_xray_settings_and_credentials() {
         assert!(parse_settings("vless", &json!({"network": "tcp"})).is_err());
         assert!(
