@@ -130,30 +130,29 @@ impl XraySettings {
     /// Host advertised to subscribers. `client_host` wins; WS/XHTTP host
     /// fields are the usual CDN/domain fallback.
     pub fn advertised_host(&self) -> Option<&str> {
-        self.client_host
-            .as_deref()
-            .or(match self.network {
-                XrayNetwork::Ws => self.ws.host.as_deref(),
-                XrayNetwork::Xhttp => self.xhttp.host.as_deref(),
-                XrayNetwork::Tcp | XrayNetwork::Grpc => None,
-            })
+        self.client_host.as_deref().or(match self.network {
+            XrayNetwork::Ws => self.ws.host.as_deref(),
+            XrayNetwork::Xhttp => self.xhttp.host.as_deref(),
+            XrayNetwork::Tcp | XrayNetwork::Grpc => None,
+        })
     }
 
     /// Client TLS server name / REALITY SNI.
     pub fn effective_sni(&self) -> Option<&str> {
         match self.security {
             XraySecurity::Reality => self.reality.server_names.first().map(String::as_str),
-            XraySecurity::Tls => self
-                .tls
-                .server_name
-                .as_deref()
-                .or(self.sni.as_deref())
-                .or(match self.network {
-                    XrayNetwork::Ws => self.ws.host.as_deref(),
-                    XrayNetwork::Xhttp => self.xhttp.host.as_deref(),
-                    XrayNetwork::Grpc => self.grpc.authority.as_deref(),
-                    XrayNetwork::Tcp => None,
-                }),
+            XraySecurity::Tls => {
+                self.tls
+                    .server_name
+                    .as_deref()
+                    .or(self.sni.as_deref())
+                    .or(match self.network {
+                        XrayNetwork::Ws => self.ws.host.as_deref(),
+                        XrayNetwork::Xhttp => self.xhttp.host.as_deref(),
+                        XrayNetwork::Grpc => self.grpc.authority.as_deref(),
+                        XrayNetwork::Tcp => None,
+                    })
+            }
             XraySecurity::None => None,
         }
     }
@@ -200,7 +199,10 @@ impl XraySettings {
                     .ok_or_else(|| "REALITY needs server_names".to_owned())?;
                 let mut reality = Map::new();
                 reality.insert("serverName".into(), Value::String(server_name.to_owned()));
-                reality.insert("fingerprint".into(), Value::String(self.reality.fingerprint.clone()));
+                reality.insert(
+                    "fingerprint".into(),
+                    Value::String(self.reality.fingerprint.clone()),
+                );
                 reality.insert("publicKey".into(), Value::String(public));
                 reality.insert(
                     "shortId".into(),
@@ -398,7 +400,11 @@ pub fn parse_settings(protocol: &str, settings: &Value) -> Result<XraySettings, 
         "none" | "" => XraySecurity::None,
         "tls" => XraySecurity::Tls,
         "reality" => XraySecurity::Reality,
-        other => return Err(format!("security must be none, tls, or reality, got {other}")),
+        other => {
+            return Err(format!(
+                "security must be none, tls, or reality, got {other}"
+            ));
+        }
     };
     let flow = optional_string(object, "flow", "flow")?;
     if let Some(flow) = &flow {
@@ -425,7 +431,9 @@ pub fn parse_settings(protocol: &str, settings: &Value) -> Result<XraySettings, 
         vmess_security.as_str(),
         "auto" | "aes-128-gcm" | "chacha20-poly1305" | "none" | "zero"
     ) {
-        return Err("vmess_security must be auto, aes-128-gcm, chacha20-poly1305, none, or zero".into());
+        return Err(
+            "vmess_security must be auto, aes-128-gcm, chacha20-poly1305, none, or zero".into(),
+        );
     }
     let tls = parse_tls(object)?;
     let reality = parse_reality(object)?;
@@ -550,7 +558,9 @@ fn parse_reality(object: &Map<String, Value>) -> Result<XrayReality, String> {
                 .as_str()
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
-                .ok_or_else(|| "reality.server_names entries must be non-empty strings".to_owned())?;
+                .ok_or_else(|| {
+                    "reality.server_names entries must be non-empty strings".to_owned()
+                })?;
             validate_host(item, "reality.server_names")?;
             server_names.push(item.to_owned());
         }
@@ -561,7 +571,8 @@ fn parse_reality(object: &Map<String, Value>) -> Result<XrayReality, String> {
         validate_host(&name, "reality.server_name")?;
         server_names.push(name);
     }
-    let private_key = optional_string(reality, "private_key", "reality.private_key")?.unwrap_or_default();
+    let private_key =
+        optional_string(reality, "private_key", "reality.private_key")?.unwrap_or_default();
     if !private_key.is_empty() && public_key(&private_key).is_none() {
         return Err("reality.private_key must be 32-byte base64url".into());
     }
@@ -587,11 +598,17 @@ fn parse_reality(object: &Map<String, Value>) -> Result<XrayReality, String> {
     }
     let fingerprint = optional_string(reality, "fingerprint", "reality.fingerprint")?
         .unwrap_or_else(|| "chrome".into());
-    if fingerprint.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
+    if fingerprint
+        .chars()
+        .any(|ch| ch.is_whitespace() || ch.is_control())
+    {
         return Err("reality.fingerprint must not contain whitespace or control".into());
     }
     let spider_x = optional_string(reality, "spider_x", "reality.spider_x")?.unwrap_or_default();
-    if spider_x.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
+    if spider_x
+        .chars()
+        .any(|ch| ch.is_whitespace() || ch.is_control())
+    {
         return Err("reality.spider_x must not contain whitespace or control".into());
     }
     Ok(XrayReality {
@@ -630,7 +647,10 @@ fn parse_grpc(object: &Map<String, Value>, network: XrayNetwork) -> Result<XrayG
             optional_string(grpc, "service_name", "grpc.service_name")?.unwrap_or_default();
         out.authority = optional_string(grpc, "authority", "grpc.authority")?;
         if let Some(authority) = &out.authority {
-            if authority.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
+            if authority
+                .chars()
+                .any(|ch| ch.is_whitespace() || ch.is_control())
+            {
                 return Err("grpc.authority must not contain whitespace or control".into());
             }
         }
@@ -643,7 +663,11 @@ fn parse_grpc(object: &Map<String, Value>, network: XrayNetwork) -> Result<XrayG
     if network == XrayNetwork::Grpc && out.service_name.trim().is_empty() {
         return Err("grpc.service_name is required for grpc transport".into());
     }
-    if out.service_name.chars().any(|ch| ch.is_control() || ch.is_whitespace()) {
+    if out
+        .service_name
+        .chars()
+        .any(|ch| ch.is_control() || ch.is_whitespace())
+    {
         return Err("grpc.service_name must not contain whitespace or control".into());
     }
     Ok(out)
@@ -664,7 +688,10 @@ fn parse_xhttp(object: &Map<String, Value>) -> Result<XrayXhttp, String> {
     validate_path(&path, "xhttp.path")?;
     let mode = optional_string(xhttp, "mode", "xhttp.mode")?.map(|m| m.to_ascii_lowercase());
     if let Some(mode) = &mode
-        && !matches!(mode.as_str(), "auto" | "packet-up" | "stream-up" | "stream-one")
+        && !matches!(
+            mode.as_str(),
+            "auto" | "packet-up" | "stream-up" | "stream-one"
+        )
     {
         return Err("xhttp.mode must be auto, packet-up, stream-up, or stream-one".into());
     }
@@ -730,7 +757,11 @@ fn optional_u16(
 }
 
 fn validate_listen(value: &str, label: &str) -> Result<(), String> {
-    if value.is_empty() || value.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
+    if value.is_empty()
+        || value
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+    {
         return Err(format!("{label} must not contain whitespace or control"));
     }
     Ok(())
@@ -744,14 +775,22 @@ fn validate_path(value: &str, label: &str) -> Result<(), String> {
     if !value.starts_with('/') {
         return Err(format!("{label} must start with /"));
     }
-    if value.chars().any(|ch| ch.is_whitespace() || ch.is_control() || ch == ';') {
-        return Err(format!("{label} must not contain whitespace, control, or ';'"));
+    if value
+        .chars()
+        .any(|ch| ch.is_whitespace() || ch.is_control() || ch == ';')
+    {
+        return Err(format!(
+            "{label} must not contain whitespace, control, or ';'"
+        ));
     }
     Ok(())
 }
 
 fn validate_dest(value: &str) -> Result<(), String> {
-    if value.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
+    if value
+        .chars()
+        .any(|ch| ch.is_whitespace() || ch.is_control())
+    {
         return Err("reality.dest must not contain whitespace or control".into());
     }
     let Some((host, port)) = value.rsplit_once(':') else {
@@ -768,8 +807,7 @@ fn validate_dest(value: &str) -> Result<(), String> {
 }
 
 fn validate_short_id(value: &str) -> Result<(), String> {
-    if value.len() > 16 || value.len() % 2 != 0 || !value.chars().all(|ch| ch.is_ascii_hexdigit())
-    {
+    if value.len() > 16 || value.len() % 2 != 0 || !value.chars().all(|ch| ch.is_ascii_hexdigit()) {
         return Err("reality short_id must be 0-16 even-length hex characters".into());
     }
     Ok(())
@@ -901,7 +939,10 @@ mod tests {
         let parsed = parse_settings("vless", &settings).unwrap();
         let client = parsed.client_stream_settings().unwrap();
         assert_eq!(client["security"], "reality");
-        assert_eq!(client["realitySettings"]["publicKey"], "xQbieZeOIaOKHWnxuYsv5bS4LpEplF-pa9CpmSqjhAo");
+        assert_eq!(
+            client["realitySettings"]["publicKey"],
+            "xQbieZeOIaOKHWnxuYsv5bS4LpEplF-pa9CpmSqjhAo"
+        );
         assert_eq!(client["realitySettings"]["serverName"], "example.com");
         let server = parsed.server_stream_settings(None, None).unwrap();
         assert_eq!(server["security"], "reality");

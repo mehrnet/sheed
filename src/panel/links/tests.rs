@@ -740,7 +740,10 @@ fn vless_ws_tls_link_uses_the_public_endpoint() {
         }),
     );
     let link = vless_link(&record, 7, "origin.example.test", "Xray").unwrap();
-    assert!(link.starts_with("vless://11111111-1111-4111-8111-111111111111@edge.example.test:443?"), "{link}");
+    assert!(
+        link.starts_with("vless://11111111-1111-4111-8111-111111111111@edge.example.test:443?"),
+        "{link}"
+    );
     assert!(link.contains("encryption=none"), "{link}");
     assert!(link.contains("security=tls"), "{link}");
     assert!(link.contains("type=ws"), "{link}");
@@ -771,8 +774,7 @@ fn vmess_reality_xhttp_link_carries_reality_parameters() {
     );
     let link = vmess_link(&record, 7, "vpn.example.test", "Xray").unwrap();
     let encoded = link.strip_prefix("vmess://").unwrap();
-    let payload: Value =
-        serde_json::from_slice(&BASE64.decode(encoded).unwrap()).unwrap();
+    let payload: Value = serde_json::from_slice(&BASE64.decode(encoded).unwrap()).unwrap();
     assert_eq!(payload["add"], "vpn.example.test");
     assert_eq!(payload["port"], "443");
     assert_eq!(payload["id"], "11111111-1111-4111-8111-111111111111");
@@ -782,7 +784,10 @@ fn vmess_reality_xhttp_link_carries_reality_parameters() {
     assert_eq!(payload["type"], "auto");
     assert_eq!(payload["tls"], "reality");
     assert_eq!(payload["sni"], "example.com");
-    assert_eq!(payload["pbk"], "xQbieZeOIaOKHWnxuYsv5bS4LpEplF-pa9CpmSqjhAo");
+    assert_eq!(
+        payload["pbk"],
+        "xQbieZeOIaOKHWnxuYsv5bS4LpEplF-pa9CpmSqjhAo"
+    );
     assert_eq!(payload["sid"], "0123456789abcdef");
 }
 

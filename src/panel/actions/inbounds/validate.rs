@@ -43,10 +43,7 @@ pub(super) fn validate_xray(
     let mut uuids = std::collections::BTreeSet::new();
     for user in users {
         let uuid = crate::xray_config::validate_user(&user.credentials).map_err(|error| {
-            ActionError::bad_request(format!(
-                "{protocol} user {}: {error}",
-                user.subscription_id
-            ))
+            ActionError::bad_request(format!("{protocol} user {}: {error}", user.subscription_id))
         })?;
         if !uuids.insert(uuid.to_ascii_lowercase()) {
             return Err(ActionError::bad_request(format!(

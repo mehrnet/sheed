@@ -256,11 +256,7 @@ fn check_data_plane(instance: &NodeInstance, report: &mut CheckReport) -> Result
             }
             DataPlaneKind::Xray => {
                 check_tool(report, &instance.config.data_plane.xray_binary, true);
-                check_management_address(
-                    report,
-                    &instance.config.data_plane.xray_api,
-                    "xray_api",
-                );
+                check_management_address(report, &instance.config.data_plane.xray_api, "xray_api");
             }
             DataPlaneKind::Proxy => {}
             DataPlaneKind::None => {}

@@ -1092,8 +1092,12 @@ fn validate_xray(
         .with_context(|| format!("{label} has invalid Xray settings"))?;
     let mut uuids = BTreeSet::new();
     for user in users {
-        let credentials: Value = serde_json::from_str(&user.credentials)
-            .with_context(|| format!("{label} user {} credentials are not JSON", user.subscription_id))?;
+        let credentials: Value = serde_json::from_str(&user.credentials).with_context(|| {
+            format!(
+                "{label} user {} credentials are not JSON",
+                user.subscription_id
+            )
+        })?;
         let uuid = crate::xray_config::validate_user(&credentials)
             .map_err(anyhow::Error::msg)
             .with_context(|| format!("{label} user {}", user.subscription_id))?;

@@ -9,12 +9,12 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use serde_json::{Map, Value, json};
 
 use crate::control::{InboundSpec, InboundUser, ListenerGroup};
 use crate::node::process::{ProcessSpec, ProcessSupervisor};
-use crate::xray_config::{self, XraySecurity, XraySettings};
+use crate::xray_config::{self, XraySettings};
 
 use super::plan::ProtocolPlan;
 use super::{
@@ -57,8 +57,7 @@ pub(super) fn plan(projection: &Projection) -> Result<ProtocolPlan<Vec<PlannedXr
         .inbounds
         .iter()
         .filter(|inbound| {
-            inbound.enabled
-                && xray_config::SUPPORTED_PROTOCOLS.contains(&inbound.protocol.as_str())
+            inbound.enabled && xray_config::SUPPORTED_PROTOCOLS.contains(&inbound.protocol.as_str())
         })
         .cloned()
         .collect();
@@ -75,7 +74,9 @@ pub(super) fn plan(projection: &Projection) -> Result<ProtocolPlan<Vec<PlannedXr
     let mut planned = Vec::new();
     let mut api_index = 0usize;
     for inbound in inbounds {
-        let cfg = xray_config::parse_settings(&inbound.protocol, &inbound.settings)
+        let settings_value: Value = serde_json::from_str(&inbound.settings)
+            .with_context(|| format!("parsing Xray settings for {}", inbound.id))?;
+        let cfg = xray_config::parse_settings(&inbound.protocol, &settings_value)
             .map_err(anyhow::Error::msg)
             .with_context(|| format!("parsing Xray settings for {}", inbound.id))?;
         let listeners = groups_for_inbound(projection, &inbound, &cfg);
@@ -237,7 +238,14 @@ fn render_config(
         let out_tag = format!("egress-{}", listener.group.port);
         let mut clients = Vec::new();
         for user in &listener.users {
-            let uuid = xray_config::validate_user(&user.credentials).map_err(|error| {
+            let credentials: Value = serde_json::from_str(&user.credentials).map_err(|error| {
+                anyhow::anyhow!(
+                    "Xray user {} credentials on {} are not JSON: {error}",
+                    user.subscription_id,
+                    inbound.id
+                )
+            })?;
+            let uuid = xray_config::validate_user(&credentials).map_err(|error| {
                 anyhow::anyhow!(
                     "Xray user {} on {}: {error}",
                     user.subscription_id,
@@ -470,8 +478,7 @@ mod tests {
             && item["port"] == 20001));
         let outbounds = config["outbounds"].as_array().unwrap();
         assert!(outbounds.iter().any(|item| {
-            item["tag"] == "egress-20001"
-                && item["streamSettings"]["sockopt"]["mark"] == 10_020_001
+            item["tag"] == "egress-20001" && item["streamSettings"]["sockopt"]["mark"] == 10_020_001
         }));
         assert!(planned[0].map.contains("sub:7"));
     }
