@@ -580,6 +580,9 @@ fn proxy_link(
     }
     let (host, port) = if crate::xray_config::uses_xray_engine(&inbound.protocol, &inbound.settings)
     {
+        if !crate::xray_config::link_representable(&inbound.protocol, &inbound.settings) {
+            return None;
+        }
         let cfg = crate::xray_config::parse_settings(&inbound.protocol, &inbound.settings).ok()?;
         let (host, port) = xray_link_endpoint(&cfg, host, group)?;
         (host, port)

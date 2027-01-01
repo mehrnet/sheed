@@ -928,6 +928,29 @@ fn validate_short_id(value: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether a standard share link can faithfully represent this Xray-engine
+/// inbound. Exotic transports or REALITY on protocols without standard link
+/// parameters require the Xray JSON subscription format instead.
+pub fn link_representable(protocol: &str, settings: &Value) -> bool {
+    if !uses_xray_engine(protocol, settings) {
+        return true;
+    }
+    let Ok(cfg) = parse_settings(protocol, settings) else {
+        return false;
+    };
+    match protocol {
+        "shadowsocks" => matches!(
+            (cfg.network, cfg.security),
+            (XrayNetwork::Tcp, XraySecurity::None)
+                | (XrayNetwork::Ws, XraySecurity::None | XraySecurity::Tls)
+        ),
+        "socks" | "http" | "mixed" => {
+            cfg.network == XrayNetwork::Tcp && cfg.security == XraySecurity::None
+        }
+        _ => true,
+    }
+}
+
 /// Validate a panel-owned VLESS/VMess credential and return its UUID.
 pub fn validate_user(credentials: &Value) -> Result<String, String> {
     let uuid = credentials

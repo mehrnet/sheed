@@ -71,7 +71,9 @@ pub(crate) fn xray_required(
         let custom = inbound.settings.get(TEMPLATE_KEY).is_some();
         let shadowsocks_ws = inbound.protocol == "shadowsocks"
             && crate::control::ws_transport(&inbound.settings).is_some();
-        if !custom && !shadowsocks_ws {
+        let xray_only = crate::xray_config::uses_xray_engine(&inbound.protocol, &inbound.settings)
+            && !crate::xray_config::link_representable(&inbound.protocol, &inbound.settings);
+        if !custom && !shadowsocks_ws && !xray_only {
             continue;
         }
         let Some(route) = access.open_outbound(&inbound.id) else {
