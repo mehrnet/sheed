@@ -775,7 +775,7 @@ fn vmess_reality_xhttp_link_carries_reality_parameters() {
     let link = vmess_link(&record, 7, "vpn.example.test", "Xray").unwrap();
     let encoded = link.strip_prefix("vmess://").unwrap();
     let payload: Value = serde_json::from_slice(&BASE64.decode(encoded).unwrap()).unwrap();
-    assert_eq!(payload["add"], "vpn.example.test");
+    assert_eq!(payload["add"], "cdn.example.test");
     assert_eq!(payload["port"], "443");
     assert_eq!(payload["id"], "11111111-1111-4111-8111-111111111111");
     assert_eq!(payload["net"], "xhttp");

@@ -459,6 +459,12 @@ mod tests {
             .unwrap()
             .unwrap();
         let inbound = inbound("vless");
+        projection.inbounds = Some(crate::control::InboundSet {
+            node_id: crate::id::new(),
+            epoch: 1,
+            generation: 1,
+            inbounds: vec![inbound.clone()],
+        });
         projection.groups = vec![ListenerGroup {
             inbound_id: inbound.id.clone(),
             outbound_id: "direct".into(),
@@ -503,6 +509,12 @@ mod tests {
             "short_ids": ["0123456789abcdef"]
         });
         inbound.settings = settings.to_string();
+        projection.inbounds = Some(crate::control::InboundSet {
+            node_id: crate::id::new(),
+            epoch: 1,
+            generation: 1,
+            inbounds: vec![inbound.clone()],
+        });
         projection.groups = vec![ListenerGroup {
             inbound_id: inbound.id.clone(),
             outbound_id: "direct".into(),

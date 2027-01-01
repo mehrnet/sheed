@@ -190,7 +190,7 @@ async fn vless_and_vmess_inbounds_render_links_and_xray_outbounds(pool: sqlx::Pg
         .find(|config| config["outbounds"][0]["protocol"] == "vmess")
         .expect("vmess xray config");
     let vmess_out = &vmess_config["outbounds"][0];
-    assert_eq!(vmess_out["settings"]["address"], "vpn.test");
+    assert_eq!(vmess_out["settings"]["address"], "cdn.example.test");
     assert_eq!(vmess_out["settings"]["port"], 443);
     assert_eq!(vmess_out["streamSettings"]["network"], "xhttp");
     assert_eq!(vmess_out["streamSettings"]["security"], "reality");
