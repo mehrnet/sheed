@@ -168,6 +168,24 @@
       "install_as": "v2ray-plugin",
       "note": "SIP003 WebSocket transport plugin. It forwards TCP streams to the existing shadowsocks-go listener; no proxy core."
     },
+    "xray": {
+      "kind": "github-zip",
+      "status": "ready",
+      "repo": "XTLS/Xray-core",
+      "tag": "v26.12.31",
+      "version": "26.12.31",
+      "assets": {
+        "amd64": "Xray-linux-64.zip",
+        "arm64": "Xray-linux-arm64-v8a.zip"
+      },
+      "sha256_by_arch": {
+        "amd64": "0bbcb82064445b3bac014f36769a5edb0450572648663980b37348c4ecd2b6dd",
+        "arm64": "4ec39fc76592cc756f213157852600e2b973721367f84cae63015ddffa8b3b03"
+      },
+      "binary": "xray",
+      "install_as": "xray",
+      "note": "MPL-2.0. Pinned Xray-core release for VLESS/VMess server inbounds."
+    },
     "trojan-go-fork": {
       "kind": "github-zip",
       "status": "ready",

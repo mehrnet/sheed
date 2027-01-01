@@ -20,6 +20,7 @@ fn test_paths(dir: &Path) -> ProjectionPaths {
         shadowsocks_users: dir.join("state/shadowsocks-users"),
         hysteria2_config: dir.join("state/hysteria2.yaml"),
         trojan_config: dir.join("state/trojan.json"),
+        xray_config: dir.join("state/xray.json"),
         workdir: dir.to_path_buf(),
     }
 }
@@ -50,6 +51,9 @@ fn test_commands() -> CoreCommands {
         trojan_args: vec!["-config".into()],
         trojan_api: "127.0.0.1:11000".into(),
         trojan_api_token: String::new(),
+        xray_binary: "xray".into(),
+        xray_args: vec!["run".into(), "-c".into()],
+        xray_api: "127.0.0.1:12000".into(),
     }
 }
 

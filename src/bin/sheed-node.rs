@@ -566,6 +566,9 @@ fn print_config(instance: &NodeInstance, json: bool) -> Result<()> {
                 sheed::node::config::DataPlaneKind::Trojan => {
                     println!("trojan config: {}", instance.trojan_config_path().display())
                 }
+                sheed::node::config::DataPlaneKind::Xray => {
+                    println!("xray config: {}", instance.xray_config_path().display())
+                }
                 sheed::node::config::DataPlaneKind::Proxy => {
                     println!("proxy:       built-in SOCKS5/HTTP/mixed listeners")
                 }

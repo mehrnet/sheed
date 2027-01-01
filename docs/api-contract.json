@@ -1156,6 +1156,14 @@
               "value": "trojan"
             },
             {
+              "label": "VLESS (Xray)",
+              "value": "vless"
+            },
+            {
+              "label": "VMess (Xray)",
+              "value": "vmess"
+            },
+            {
               "label": "SOCKS5 proxy",
               "value": "socks"
             },

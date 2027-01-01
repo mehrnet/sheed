@@ -109,6 +109,7 @@ impl Projection {
                 }
                 DataPlaneKind::Hysteria2 => self.refresh_hysteria2(),
                 DataPlaneKind::Trojan => trojan::refresh(self),
+                DataPlaneKind::Xray => xray::refresh(self),
                 DataPlaneKind::Proxy => self.refresh_proxy(),
             };
             if let Err(error) = result {

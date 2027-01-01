@@ -1,6 +1,6 @@
 # Action-manifest API, CLI, and web shell
 
-<!-- api-contract: e2d5b60148517c0f4a5c8952e80a365c7896de132b7d8a8c5213b1b993c7ad66 -->
+<!-- api-contract: 3a4a155aad4acee8941463b66ac1c28bcde1cda6236f5f98486bb5d26ca51c02 -->
 
 The hash above pins this document to the content-addressed contract in
 [`api-contract.json`](api-contract.json). The contract covers actions, fields,
@@ -301,8 +301,9 @@ Infrastructure identifiers (`node_id`) are machine-appointed ULIDs: 26-character
 | `nodes.update` | `nodes.write` | `node_id` (ULID) | Queue a dashboard-triggered update for an online node advertising `+update1`. The node downloads, verifies, stages, and restarts itself; progress is reported on the session and visible in `nodes.list`. |
 | `inbounds.list` | `nodes.read` | — | Panel-owned inbounds with protocol, enabled state, assigned nodes, and user counts. Safe. |
 | `inbounds.get` | `nodes.write` | `inbound_id` | One inbound with its settings, assigned nodes, and per-user credentials. Safe. |
-| `inbounds.import` | `nodes.write` | `inbound_id` (advanced), `name`, `protocol` (`wireguard`/`amneziawg`/`openvpn`/`shadowsocks`/`hysteria2`/`socks`/`http`/`mixed`/`l2tp`/`ikev2`), `settings` (JSON), `node_ids` (JSON), `users` (JSON), `enabled` | Creates or fully replaces an inbound and its user credentials, then syncs assigned nodes. |
+| `inbounds.import` | `nodes.write` | `inbound_id` (advanced), `name`, `protocol` (`wireguard`/`amneziawg`/`openvpn`/`shadowsocks`/`hysteria2`/`trojan`/`vless`/`vmess`/`socks`/`http`/`mixed`/`l2tp`/`l2tp-ipsec`/`ikev2`), `settings` (JSON), `node_ids` (JSON), `users` (JSON), `enabled` | Creates or fully replaces an inbound and its user credentials, then syncs assigned nodes. |
 | `inbounds.import` (Shadowsocks WS) | `nodes.write` | Same fields; set `settings.transport = "websocket"` and `settings.ws = {host, path, upstream_port, client_port, tls}` | Runs a loopback `shadowsocks-go` listener behind a public `v2ray-plugin` WebSocket transport. Generated links use SIP003 `plugin=v2ray-plugin;...` options. |
+| `inbounds.import` (Xray) | `nodes.write` | `protocol` is `vless` or `vmess`; settings include `port`, `network` (`tcp`/`ws`/`grpc`/`xhttp`), `security` (`none`/`tls`/`reality`), optional `flow`, `client_host`/`client_port`, `tls`, `reality`, and transport objects; users carry `credentials.uuid` | Runs Xray per VLESS/VMess inbound with TCP/WS/gRPC/XHTTP and TLS/REALITY. REALITY keys and short IDs are generated when omitted. |
 | `inbounds.assign` | `nodes.write` | `inbound_id`, `node_ids` (JSON) | Replaces the nodes that receive the inbound. |
 | `inbounds.set_enabled` | `nodes.write` | `inbound_id`, `enabled` | Enables/disables the inbound on all assigned nodes without deleting credentials. |
 | `inbounds.delete` | `nodes.write` | `inbound_id` | Danger; removes the inbound and credentials from assigned nodes. |
@@ -1128,6 +1129,12 @@ WebSocket Shadowsocks inbounds add a SIP003 plugin query:
 ss://…@test.m2x.ir:443?plugin=v2ray-plugin%3Btls%3Bhost%3Dtest.m2x.ir%3Bpath%3D%2Fapi%2Fv1%2Fstream%3Bmux%3D0#<name>
 ```
 
+Xray VLESS and VMess inbounds produce `vless://` and `vmess://` links with the
+configured TCP/WS/gRPC/XHTTP transport and TLS/REALITY parameters. Xray
+outbounds are emitted with the current flat `settings` schema used by Xray
+v26+. `reality.private_key` is stored on the panel; the public key is derived
+for links and client configs.
+
 Hysteria 2 inbounds produce `hysteria2://<user>:<password>@<host>:<port>/?...#<name>`
 with `sni`, `insecure`, and salamander `obfs` parameters from the settings.
 
@@ -1154,8 +1161,10 @@ no longer part of the supported format set. Use `xray` for Xray JSON and
 
 `?format=xray` returns an array of complete Xray JSON configs, one per subscription
 inbound and public node. It generates standard Xray outbounds for Shadowsocks,
-Trojan WebSocket, WireGuard, SOCKS5, and HTTP inbounds; other protocols can
-supply their own config. WireGuard peers use the client key, server public key,
+Trojan WebSocket, VLESS, VMess, WireGuard, SOCKS5, and HTTP inbounds; other
+protocols can supply their own config. VLESS/VMess outbounds use the flat Xray
+`settings` schema and carry the same WS/gRPC/XHTTP and TLS/REALITY parameters as
+the share link. WireGuard peers use the client key, server public key,
 preshared key, keepalive, MTU, and shared-port client address from the subscription.
 This is the format for clients that import full Xray profiles, such as Happ,
 Streisand, and Ktor.

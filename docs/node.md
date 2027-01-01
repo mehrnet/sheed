@@ -142,6 +142,10 @@ hysteria2_stats = "127.0.0.1:9999"
 hysteria2_stats_secret = ""
 hysteria2_binary = "hysteria"
 hysteria2_args = ["server", "-c"]
+xray_config = "state/xray.json"
+xray_api = "127.0.0.1:12000"
+xray_binary = "xray"
+xray_args = ["run", "-c"]
 # Apply the projected data plane. WireGuard uses wg-quick/wg and requires root
 # or CAP_NET_ADMIN. Process cores are supervised by the node.
 apply = false
@@ -600,6 +604,47 @@ must match on both ends; a client that forces `mux=1` needs a matching origin.
 Only TCP is carried over WebSocket. UDP traffic uses the normal Shadowsocks
 listener or another protocol. Clients must support the `v2ray-plugin` SIP003
 transport.
+
+### Xray VLESS/VMess
+
+`kind = "xray"` renders one Xray process per VLESS or VMess inbound. Each
+listener group is a separate Xray inbound on its group port, routed to a
+`freedom` outbound carrying the group's kernel mark. Settings are shared across
+both protocols:
+
+```json
+{
+  "port": 443,
+  "listen": "0.0.0.0",
+  "network": "ws",
+  "security": "tls",
+  "client_host": "edge.example.com",
+  "client_port": 443,
+  "flow": "xtls-rprx-vision",
+  "tls": {"server_name": "edge.example.com", "cert_pem": "...", "key_pem": "..."},
+  "reality": {
+    "dest": "example.com:443",
+    "server_names": ["example.com"],
+    "private_key": "<base64url x25519>",
+    "short_ids": ["0123456789abcdef"]
+  },
+  "ws": {"host": "cdn.example.com", "path": "/ws"},
+  "grpc": {"service_name": "svc", "authority": "cdn.example.com", "multi_mode": false},
+  "xhttp": {"host": "cdn.example.com", "path": "/x", "mode": "auto"}
+}
+```
+
+Users carry `{"uuid": "<UUID>"}` credentials. `flow = "xtls-rprx-vision"` is
+valid for VLESS over TCP with TLS or REALITY. When `security = "tls"` has no
+`tls.cert_pem`/`key_pem` or `cert`/`key` pair, the node listens in plaintext and
+expects external TLS termination (CDN or reverse proxy); the generated client
+links still advertise TLS using `tls.server_name`/transport host and
+`client_host`/`client_port`. REALITY always terminates on the node.
+
+Each rendered process enables Xray `StatsService` and policy level-0 user
+counters. User emails are `sub:<id>`; `xray_stats` polls the local API with the
+Xray CLI, resets the counters, and accumulates per-subscription usage into the
+node meter.
 
 ### Hysteria 2
 

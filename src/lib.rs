@@ -16,6 +16,7 @@ pub mod transport;
 pub mod update;
 pub mod url_util;
 mod validation;
+pub mod xray_config;
 
 pub const VERSION: &str = update::VERSION;
 

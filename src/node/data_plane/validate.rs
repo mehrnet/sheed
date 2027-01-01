@@ -1067,6 +1067,7 @@ fn validate_inbound(inbound: &InboundSpec) -> Result<()> {
         "l2tp" => validate_l2tp(&settings, &label, users)?,
         "l2tp-ipsec" => validate_l2tp_ipsec(&settings, &label, users)?,
         "ikev2" => validate_ikev2(&settings, &label, users)?,
+        "vless" | "vmess" => validate_xray(&inbound.protocol, &settings, &label, users)?,
         other => bail!("{label} uses unsupported protocol {other}"),
     }
     for user in users {
@@ -1075,6 +1076,33 @@ fn validate_inbound(inbound: &InboundSpec) -> Result<()> {
                 "{label} user {} credentials are too large",
                 user.subscription_id
             );
+        }
+    }
+    Ok(())
+}
+
+fn validate_xray(
+    protocol: &str,
+    settings: &Value,
+    label: &str,
+    users: &[crate::control::InboundUser],
+) -> Result<()> {
+    crate::xray_config::parse_settings(protocol, settings)
+        .map_err(anyhow::Error::msg)
+        .with_context(|| format!("{label} has invalid Xray settings"))?;
+    let mut uuids = BTreeSet::new();
+    for user in users {
+        let credentials: Value = serde_json::from_str(&user.credentials).with_context(|| {
+            format!(
+                "{label} user {} credentials are not JSON",
+                user.subscription_id
+            )
+        })?;
+        let uuid = crate::xray_config::validate_user(&credentials)
+            .map_err(anyhow::Error::msg)
+            .with_context(|| format!("{label} user {}", user.subscription_id))?;
+        if !uuids.insert(uuid.to_ascii_lowercase()) {
+            bail!("{label} repeats UUID {uuid}");
         }
     }
     Ok(())
@@ -1238,6 +1266,7 @@ pub(super) fn inbound_matches_kind(kind: DataPlaneKind, protocol: &str) -> bool 
         DataPlaneKind::Shadowsocks => protocol == "shadowsocks",
         DataPlaneKind::Hysteria2 => protocol == "hysteria2",
         DataPlaneKind::Trojan => protocol == "trojan",
+        DataPlaneKind::Xray => matches!(protocol, "vless" | "vmess"),
         DataPlaneKind::Proxy => matches!(protocol, "socks" | "http" | "mixed"),
     }
 }
@@ -1271,6 +1300,8 @@ pub(super) fn validate_kind(projection: &Projection, kind: DataPlaneKind) -> Res
                 | "socks"
                 | "http"
                 | "mixed"
+                | "vless"
+                | "vmess"
         ) {
             bail!(
                 "inbound {} uses unsupported protocol {}",

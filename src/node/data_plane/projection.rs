@@ -36,6 +36,7 @@ impl Projection {
                 shadowsocks_users: instance.shadowsocks_users_path(),
                 hysteria2_config: instance.hysteria2_config_path(),
                 trojan_config: instance.trojan_config_path(),
+                xray_config: instance.xray_config_path(),
                 workdir: instance.root.clone(),
             },
             CoreCommands {
@@ -63,6 +64,9 @@ impl Projection {
                 trojan_args: instance.config.data_plane.trojan_args.clone(),
                 trojan_api: instance.config.data_plane.trojan_api.clone(),
                 trojan_api_token: instance.config.data_plane.trojan_api_token.clone(),
+                xray_binary: instance.config.data_plane.xray_binary.clone(),
+                xray_args: instance.config.data_plane.xray_args.clone(),
+                xray_api: instance.config.data_plane.xray_api.clone(),
             },
             apply,
             available_kinds,
@@ -115,6 +119,7 @@ impl Projection {
             shadowsocks_users: shadowsocks_users_path,
             hysteria2_config: hysteria2_config_path,
             trojan_config: trojan_config_path,
+            xray_config: xray_config_path,
             workdir,
         } = paths;
         let CoreCommands {
@@ -138,6 +143,9 @@ impl Projection {
             trojan_args,
             trojan_api,
             trojan_api_token,
+            xray_binary,
+            xray_args,
+            xray_api,
             ..
         } = commands;
         let ProjectionProcesses {
@@ -219,6 +227,11 @@ impl Projection {
             trojan_api,
             trojan_api_token,
             trojan_groups: BTreeMap::new(),
+            xray_config_path,
+            xray_binary,
+            xray_args,
+            xray_api,
+            xray_groups: BTreeMap::new(),
             proxy_groups: BTreeMap::new(),
             proxy_usage: crate::node::shadowsocks_stats::shared_usage(),
             observation_tracker: crate::node::observations::ObservationTracker::new(),

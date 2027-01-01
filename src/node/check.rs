@@ -254,6 +254,10 @@ fn check_data_plane(instance: &NodeInstance, report: &mut CheckReport) -> Result
                     "trojan_api",
                 );
             }
+            DataPlaneKind::Xray => {
+                check_tool(report, &instance.config.data_plane.xray_binary, true);
+                check_management_address(report, &instance.config.data_plane.xray_api, "xray_api");
+            }
             DataPlaneKind::Proxy => {}
             DataPlaneKind::None => {}
         }

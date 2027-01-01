@@ -818,6 +818,7 @@ fn listener_base_port(inbound: &InboundSpec) -> Option<u16> {
         "hysteria2" => settings.get("port")?.as_u64()?,
         "shadowsocks" => settings.get("port")?.as_u64()?,
         "trojan" => settings.get("port")?.as_u64()?,
+        "vless" | "vmess" => settings.get("port")?.as_u64()?,
         "socks" | "http" | "mixed" => settings.get("port")?.as_u64()?,
         _ => return None,
     };

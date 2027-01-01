@@ -57,6 +57,7 @@ pub fn detect(instance: &NodeInstance) -> NodeCapabilities {
         (data_plane.shadowsocks_api.as_str(), true),
         (data_plane.hysteria2_stats.as_str(), true),
         (data_plane.trojan_api.as_str(), true),
+        (data_plane.xray_api.as_str(), true),
     ] {
         reserve(
             address
@@ -124,6 +125,7 @@ fn core_binary(kind: DataPlaneKind, instance: &NodeInstance) -> &str {
         DataPlaneKind::Shadowsocks => &data_plane.shadowsocks_binary,
         DataPlaneKind::Hysteria2 => &data_plane.hysteria2_binary,
         DataPlaneKind::Trojan => &data_plane.trojan_binary,
+        DataPlaneKind::Xray => &data_plane.xray_binary,
         DataPlaneKind::Proxy => "sheed-node",
     }
 }

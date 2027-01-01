@@ -870,6 +870,7 @@ fn render_policy(policy: &NodePolicy, root: &Path) {
                 DataPlaneKind::Shadowsocks,
                 DataPlaneKind::Hysteria2,
                 DataPlaneKind::Trojan,
+                DataPlaneKind::Xray,
                 DataPlaneKind::Proxy,
             ],
         ),
@@ -900,6 +901,7 @@ fn render_policy(policy: &NodePolicy, root: &Path) {
                 DataPlaneKind::Shadowsocks => protocol == "shadowsocks",
                 DataPlaneKind::Hysteria2 => protocol == "hysteria2",
                 DataPlaneKind::Trojan => protocol == "trojan",
+                DataPlaneKind::Xray => matches!(protocol, "vless" | "vmess"),
                 DataPlaneKind::Proxy => matches!(protocol, "socks" | "http" | "mixed"),
             })
         };
