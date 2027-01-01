@@ -148,7 +148,11 @@ async fn vless_and_vmess_inbounds_render_links_and_xray_outbounds(pool: sqlx::Pg
     assert_eq!(vmess_json["host"], "cdn.example.test");
     assert_eq!(vmess_json["path"], "/x");
     assert_eq!(vmess_json["sni"], "example.com");
-    assert!(vmess_json["pbk"].as_str().is_some_and(|value| !value.is_empty()));
+    assert!(
+        vmess_json["pbk"]
+            .as_str()
+            .is_some_and(|value| !value.is_empty())
+    );
 
     let response = app
         .clone()
@@ -168,12 +172,12 @@ async fn vless_and_vmess_inbounds_render_links_and_xray_outbounds(pool: sqlx::Pg
         .find(|config| config["outbounds"][0]["protocol"] == "vless")
         .expect("vless xray config");
     let vless_out = &vless_config["outbounds"][0];
-    assert_eq!(
-        vless_out["settings"]["address"],
-        "edge.example.test"
-    );
+    assert_eq!(vless_out["settings"]["address"], "edge.example.test");
     assert_eq!(vless_out["settings"]["port"], 443);
-    assert_eq!(vless_out["settings"]["id"], "11111111-1111-4111-8111-111111111111");
+    assert_eq!(
+        vless_out["settings"]["id"],
+        "11111111-1111-4111-8111-111111111111"
+    );
     assert_eq!(vless_out["streamSettings"]["network"], "ws");
     assert_eq!(vless_out["streamSettings"]["security"], "tls");
     assert_eq!(vless_out["streamSettings"]["wsSettings"]["path"], "/stream");
