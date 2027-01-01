@@ -74,10 +74,13 @@ impl Projection {
         let mut failures = Vec::new();
         if let Some(set) = self.inbounds.as_ref() {
             for inbound in &set.inbounds {
-                let configured =
-                    self.kinds.iter().copied().find(|kind| {
-                        super::validate::inbound_matches_kind(*kind, &inbound.protocol)
-                    });
+                let configured = self.kinds.iter().copied().find(|kind| {
+                    super::validate::inbound_matches_kind(
+                        *kind,
+                        &inbound.protocol,
+                        &inbound.settings,
+                    )
+                });
                 match configured {
                     None => failures.push(format!(
                         "{}: node does not run a core for protocol {}",
@@ -231,7 +234,12 @@ impl Projection {
             .inbounds
             .iter()
             .filter(|inbound| {
-                inbound.enabled && matches!(inbound.protocol.as_str(), "socks" | "http" | "mixed")
+                inbound.enabled
+                    && matches!(inbound.protocol.as_str(), "socks" | "http" | "mixed")
+                    && !crate::xray_config::uses_xray_engine_str(
+                        &inbound.protocol,
+                        &inbound.settings,
+                    )
             })
             .cloned()
             .collect();

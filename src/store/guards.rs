@@ -83,6 +83,9 @@ pub(super) fn singleton_protocol_group(
     protocol: &str,
     settings: &serde_json::Value,
 ) -> Option<&'static str> {
+    if crate::xray_config::uses_xray_engine(protocol, settings) {
+        return None;
+    }
     match protocol {
         "wireguard" => Some("wireguard"),
         "amneziawg" => Some("amneziawg"),

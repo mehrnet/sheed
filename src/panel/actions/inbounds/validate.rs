@@ -9,21 +9,37 @@ pub(super) fn validate_inbound(
     settings: &Value,
     users: &[InboundUserInput],
 ) -> Result<(), ActionError> {
-    match protocol {
-        "wireguard" | "amneziawg" => validate_wireguard(settings, users),
-        "openvpn" => validate_openvpn(settings, users),
-        "shadowsocks" => validate_shadowsocks(settings, users),
-        "hysteria2" => validate_hysteria2(settings, users),
-        "trojan" => trojan::validate_trojan(settings, users),
-        "socks" | "http" | "mixed" => validate_proxy(settings, users),
-        "l2tp" => validate_l2tp(settings, users),
-        "l2tp-ipsec" => validate_l2tp_ipsec(settings, users),
-        "ikev2" => validate_ikev2(settings, users),
-        "vless" | "vmess" => validate_xray(protocol, settings, users),
-        _ => Err(ActionError::bad_request(
-            "`protocol` must be wireguard, amneziawg, shadowsocks, hysteria2, trojan, socks, http, mixed, openvpn, l2tp, l2tp-ipsec, ikev2, vless, or vmess",
-        )),
-    }?;
+    let xray_engine = crate::xray_config::uses_xray_engine(protocol, settings);
+    if xray_engine {
+        match protocol {
+            "vless" | "vmess" => {}
+            "trojan" => trojan::validate_trojan(settings, users)?,
+            "shadowsocks" => validate_shadowsocks(settings, users)?,
+            "socks" | "http" | "mixed" => validate_proxy(settings, users)?,
+            _ => {
+                return Err(ActionError::bad_request(format!(
+                    "`protocol` {protocol} cannot use the Xray engine"
+                )));
+            }
+        }
+        validate_xray(protocol, settings, users)?;
+    } else {
+        match protocol {
+            "wireguard" | "amneziawg" => validate_wireguard(settings, users),
+            "openvpn" => validate_openvpn(settings, users),
+            "shadowsocks" => validate_shadowsocks(settings, users),
+            "hysteria2" => validate_hysteria2(settings, users),
+            "trojan" => trojan::validate_trojan(settings, users),
+            "socks" | "http" | "mixed" => validate_proxy(settings, users),
+            "l2tp" => validate_l2tp(settings, users),
+            "l2tp-ipsec" => validate_l2tp_ipsec(settings, users),
+            "ikev2" => validate_ikev2(settings, users),
+            "vless" | "vmess" => validate_xray(protocol, settings, users),
+            _ => Err(ActionError::bad_request(
+                "`protocol` must be wireguard, amneziawg, shadowsocks, hysteria2, trojan, socks, http, mixed, openvpn, l2tp, l2tp-ipsec, ikev2, vless, or vmess",
+            )),
+        }?;
+    }
     crate::panel::xray::validate_settings(settings).map_err(ActionError::bad_request)
 }
 
@@ -40,15 +56,20 @@ pub(super) fn validate_xray(
     if let Some(key_pem) = parsed.tls.key_pem.as_deref() {
         validate_embedded_pem(key_pem, "PRIVATE KEY", "Xray tls.key_pem")?;
     }
-    let mut uuids = std::collections::BTreeSet::new();
-    for user in users {
-        let uuid = crate::xray_config::validate_user(&user.credentials).map_err(|error| {
-            ActionError::bad_request(format!("{protocol} user {}: {error}", user.subscription_id))
-        })?;
-        if !uuids.insert(uuid.to_ascii_lowercase()) {
-            return Err(ActionError::bad_request(format!(
-                "{protocol} repeats UUID {uuid}"
-            )));
+    if matches!(protocol, "vless" | "vmess") {
+        let mut uuids = std::collections::BTreeSet::new();
+        for user in users {
+            let uuid = crate::xray_config::validate_user(&user.credentials).map_err(|error| {
+                ActionError::bad_request(format!(
+                    "{protocol} user {}: {error}",
+                    user.subscription_id
+                ))
+            })?;
+            if !uuids.insert(uuid.to_ascii_lowercase()) {
+                return Err(ActionError::bad_request(format!(
+                    "{protocol} repeats UUID {uuid}"
+                )));
+            }
         }
     }
     Ok(())

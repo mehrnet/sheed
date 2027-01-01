@@ -607,10 +607,12 @@ transport.
 
 ### Xray VLESS/VMess
 
-`kind = "xray"` renders one Xray process per VLESS or VMess inbound. Each
+`kind = "xray"` renders one Xray process per Xray-engine inbound (VLESS/VMess,
+or Trojan/Shadowsocks/SOCKS/HTTP/mixed with `settings.engine = "xray"`). Each
 listener group is a separate Xray inbound on its group port, routed to a
-`freedom` outbound carrying the group's kernel mark. Settings are shared across
-both protocols:
+`freedom` outbound carrying the group's kernel mark. Existing protocol cores
+remain the default when `engine` is omitted. Settings are shared across
+protocols:
 
 ```json
 {
@@ -634,8 +636,12 @@ both protocols:
 }
 ```
 
-Users carry `{"uuid": "<UUID>"}` credentials. `flow = "xtls-rprx-vision"` is
-valid for VLESS over TCP with TLS or REALITY. When `security = "tls"` has no
+VLESS/VMess users carry `{"uuid": "<UUID>"}` credentials; Trojan users use
+`password`, Shadowsocks users use `u_psk` with inbound `method`/`server_psk`,
+and SOCKS/HTTP/mixed use `username`/`password` when `auth = "userpass"`.
+Legacy Trojan/Shadowsocks `transport = "websocket"` + `ws` settings are
+normalized to Xray WebSocket/TLS when `engine = "xray"`. `flow =
+"xtls-rprx-vision"` is valid for VLESS or Trojan over TCP with TLS or REALITY. When `security = "tls"` has no
 `tls.cert_pem`/`key_pem` or `cert`/`key` pair, the node listens in plaintext and
 expects external TLS termination (CDN or reverse proxy); the generated client
 links still advertise TLS using `tls.server_name`/transport host and

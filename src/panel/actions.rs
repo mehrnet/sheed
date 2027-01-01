@@ -473,8 +473,9 @@ pub(super) async fn ensure_nodes_support_inbound_protocol(
     state: &ApiState,
     ids: &[String],
     protocol: &str,
+    settings: &serde_json::Value,
 ) -> Result<(), ActionError> {
-    ensure_node_protocol_support(state, ids, protocol, false).await
+    ensure_node_protocol_support(state, ids, protocol, false, Some(settings)).await
 }
 
 pub(super) async fn ensure_nodes_support_outbound_protocol(
@@ -482,7 +483,7 @@ pub(super) async fn ensure_nodes_support_outbound_protocol(
     ids: &[String],
     protocol: &str,
 ) -> Result<(), ActionError> {
-    ensure_node_protocol_support(state, ids, protocol, true).await
+    ensure_node_protocol_support(state, ids, protocol, true, None).await
 }
 
 async fn ensure_node_protocol_support(
@@ -490,6 +491,7 @@ async fn ensure_node_protocol_support(
     ids: &[String],
     protocol: &str,
     outbound: bool,
+    settings: Option<&serde_json::Value>,
 ) -> Result<(), ActionError> {
     if ids.is_empty() {
         return Ok(());
@@ -512,7 +514,7 @@ async fn ensure_node_protocol_support(
         let supported = if outbound {
             node.supports_outbound_protocol(protocol)
         } else {
-            node.supports_protocol(protocol)
+            node.supports_inbound(protocol, settings.unwrap_or(&serde_json::Value::Null))
         };
         if !supported {
             return Err(ActionError::bad_request(format!(

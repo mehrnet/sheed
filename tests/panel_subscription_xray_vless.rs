@@ -258,3 +258,242 @@ async fn xray_inbound_rejects_duplicate_uuids_and_plain_reality(pool: sqlx::PgPo
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn engine_xray_serves_trojan_shadowsocks_and_proxy_inbounds(pool: sqlx::PgPool) {
+    let (app, token) = subscription_app(&pool, &"44".repeat(32), "vpn.test").await;
+
+    let trojan_id = import_inbound_id(
+        &app,
+        &token,
+        json!({
+            "name": "Trojan Xray",
+            "protocol": "trojan",
+            "settings": {
+                "engine": "xray",
+                "port": 443,
+                "network": "xhttp",
+                "security": "reality",
+                "client_host": "trojan.example.test",
+                "client_port": 443,
+                "xhttp": {"host": "cdn.example.test", "path": "/t", "mode": "auto"},
+                "reality": {
+                    "dest": "example.com:443",
+                    "server_names": ["example.com"]
+                }
+            },
+            "node_ids": [NODE_ID],
+            "users": [{
+                "subscription_id": 1,
+                "credentials": {"username": "t1", "password": "trojan-secret"},
+                "enabled": true
+            }],
+            "enabled": true
+        }),
+    )
+    .await;
+    let shadowsocks_id = import_inbound_id(
+        &app,
+        &token,
+        json!({
+            "name": "SS Xray",
+            "protocol": "shadowsocks",
+            "settings": {
+                "engine": "xray",
+                "port": 8388,
+                "method": "2022-blake3-aes-128-gcm",
+                "server_psk": "qQln3GlVCZi5iJUObJVNCw==",
+                "network": "ws",
+                "security": "tls",
+                "client_host": "ss.example.test",
+                "client_port": 8443,
+                "tls": {"server_name": "ss.example.test"},
+                "ws": {"host": "cdn.example.test", "path": "/ss"}
+            },
+            "node_ids": [NODE_ID],
+            "users": [{
+                "subscription_id": 1,
+                "credentials": {
+                    "username": "s1",
+                    "u_psk": "oE/s2z9Q8EWORAB8B3UCxw=="
+                },
+                "enabled": true
+            }],
+            "enabled": true
+        }),
+    )
+    .await;
+    let socks_id = import_inbound_id(
+        &app,
+        &token,
+        json!({
+            "name": "SOCKS Xray",
+            "protocol": "socks",
+            "settings": {
+                "engine": "xray",
+                "port": 1080,
+                "auth": "userpass",
+                "udp": true
+            },
+            "node_ids": [NODE_ID],
+            "users": [{
+                "subscription_id": 1,
+                "credentials": {"username": "p1", "password": "proxy-secret"},
+                "enabled": true
+            }],
+            "enabled": true
+        }),
+    )
+    .await;
+    let http_id = import_inbound_id(
+        &app,
+        &token,
+        json!({
+            "name": "HTTP Xray",
+            "protocol": "http",
+            "settings": {"engine": "xray", "port": 8080, "auth": "userpass"},
+            "node_ids": [NODE_ID],
+            "users": [{
+                "subscription_id": 1,
+                "credentials": {"username": "p2", "password": "http-secret"},
+                "enabled": true
+            }],
+            "enabled": true
+        }),
+    )
+    .await;
+    let mixed_id = import_inbound_id(
+        &app,
+        &token,
+        json!({
+            "name": "Mixed Xray",
+            "protocol": "mixed",
+            "settings": {"engine": "xray", "port": 1081, "auth": "none"},
+            "node_ids": [NODE_ID],
+            "users": [{
+                "subscription_id": 1,
+                "credentials": {"username": "m1", "password": "mixed-secret"},
+                "enabled": true
+            }],
+            "enabled": true
+        }),
+    )
+    .await;
+
+    let outbound_id = import_direct_outbound(&app, &token).await;
+    let (_, granted) = import_and_apply_template(
+        &app,
+        &token,
+        json!({
+            "name": "Engine Xray template",
+            "description": "Existing protocols via Xray",
+            "quota_bytes": 10737418240u64,
+            "validity_seconds": 2592000,
+            "burnable": true,
+            "inbound_ids": [trojan_id, shadowsocks_id, socks_id, http_id, mixed_id],
+            "outbound_ids": [outbound_id.clone()],
+            "enabled": true
+        }),
+        1,
+    )
+    .await;
+    set_default_route(&app, &token, 1, &outbound_id).await;
+    let base = subscription_path(granted["subscription_url"].as_str().unwrap());
+
+    let response = app
+        .clone()
+        .oneshot(
+            request("GET", &format!("{base}?format=base64"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let payload = body_text(response).await;
+    let links = String::from_utf8(BASE64.decode(payload.trim()).unwrap()).unwrap();
+    let trojan = links
+        .lines()
+        .find(|line| line.starts_with("trojan://"))
+        .expect("trojan link");
+    assert!(
+        trojan.starts_with("trojan://trojan-secret@trojan.example.test:443?"),
+        "{trojan}"
+    );
+    assert!(trojan.contains("security=reality"), "{trojan}");
+    assert!(trojan.contains("type=xhttp"), "{trojan}");
+    let ss = links
+        .lines()
+        .find(|line| line.starts_with("ss://"))
+        .expect("ss link");
+    assert!(ss.contains("@ss.example.test:8443?plugin="), "{ss}");
+    assert!(
+        ss.contains("v2ray-plugin%3Btls%3Bhost%3Dcdn.example.test"),
+        "{ss}"
+    );
+    assert!(
+        links
+            .lines()
+            .any(|line| line.starts_with("socks5://p1:proxy-secret@vpn.test:1080")),
+        "{links}"
+    );
+    assert!(
+        links
+            .lines()
+            .any(|line| line.starts_with("http://p2:http-secret@vpn.test:8080")),
+        "{links}"
+    );
+    assert!(
+        links
+            .lines()
+            .any(|line| line.starts_with("socks5://vpn.test:1081")),
+        "{links}"
+    );
+    assert!(
+        links
+            .lines()
+            .any(|line| line.starts_with("http://vpn.test:1081")),
+        "{links}"
+    );
+
+    let response = app
+        .oneshot(
+            request("GET", &format!("{base}?format=xray"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let configs: Value = serde_json::from_str(&body_text(response).await).unwrap();
+    let configs = configs.as_array().expect("xray config array");
+    assert_eq!(configs.len(), 5, "{configs:?}");
+    let outbound = |protocol: &str, port: u64| {
+        configs
+            .iter()
+            .map(|config| &config["outbounds"][0])
+            .find(|outbound| {
+                outbound["protocol"] == protocol && outbound["settings"]["port"] == port
+            })
+            .unwrap_or_else(|| panic!("missing {protocol} outbound on {port}: {configs:?}"))
+    };
+    let trojan = outbound("trojan", 443);
+    assert_eq!(trojan["settings"]["password"], "trojan-secret");
+    assert_eq!(trojan["streamSettings"]["network"], "xhttp");
+    assert_eq!(trojan["streamSettings"]["security"], "reality");
+    let ss = outbound("shadowsocks", 8443);
+    assert_eq!(ss["streamSettings"]["network"], "ws");
+    assert_eq!(ss["streamSettings"]["security"], "tls");
+    assert_eq!(
+        ss["settings"]["password"],
+        "qQln3GlVCZi5iJUObJVNCw==:oE/s2z9Q8EWORAB8B3UCxw=="
+    );
+    let socks = outbound("socks", 1080);
+    assert_eq!(socks["settings"]["user"], "p1");
+    assert_eq!(socks["settings"]["pass"], "proxy-secret");
+    let http = outbound("http", 8080);
+    assert_eq!(http["settings"]["user"], "p2");
+    assert_eq!(http["settings"]["pass"], "http-secret");
+    let mixed = outbound("socks", 1081);
+    assert!(mixed["settings"].get("user").is_none(), "{mixed}");
+}

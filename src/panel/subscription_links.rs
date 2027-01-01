@@ -48,7 +48,7 @@ impl SubscriptionCatalog {
         let node = self.nodes.iter().find(|node| {
             !node.revoked
                 && node.id.to_string() == node_id
-                && node.supports_protocol(&inbound.protocol)
+                && node.supports_inbound(&inbound.protocol, &inbound.settings)
         })?;
         let outbound = self.outbounds.iter().find(|item| item.id == outbound_id)?;
         if !node.supports_outbound_protocol(&outbound.protocol)

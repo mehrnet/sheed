@@ -28,7 +28,10 @@ pub(crate) fn grouped_listener_protocol(protocol: &str, settings: &Value) -> boo
     match protocol {
         "wireguard" | "amneziawg" | "openvpn" | "hysteria2" | "trojan" | "socks" | "http"
         | "mixed" | "vless" | "vmess" => true,
-        "shadowsocks" => crate::control::ws_transport(settings).is_none(),
+        "shadowsocks" => {
+            crate::xray_config::uses_xray_engine("shadowsocks", settings)
+                || crate::control::ws_transport(settings).is_none()
+        }
         _ => false,
     }
 }
@@ -223,6 +226,9 @@ pub fn shadowsocks_link_with_group(
     if inbound.protocol != "shadowsocks" || !inbound.enabled {
         return None;
     }
+    if crate::xray_config::uses_xray_engine("shadowsocks", &inbound.settings) {
+        return shadowsocks_xray_link_with_group(inbound, subscription_id, host, remark, group);
+    }
     let host = host.trim();
     if host.is_empty() {
         return None;
@@ -263,6 +269,60 @@ pub fn shadowsocks_link_with_group(
     if let Some(ws) = &ws {
         link.push_str("?plugin=");
         link.push_str(&percent_encode(&ws.plugin_options()));
+    }
+    if !remark.trim().is_empty() {
+        link.push('#');
+        link.push_str(&percent_encode(remark.trim()));
+    }
+    Some(link)
+}
+
+fn shadowsocks_xray_link_with_group(
+    inbound: &InboundRecord,
+    subscription_id: u64,
+    host: &str,
+    remark: &str,
+    group: Option<GroupEndpoint<'_>>,
+) -> Option<String> {
+    let cfg = crate::xray_config::parse_settings("shadowsocks", &inbound.settings).ok()?;
+    let method = cfg.shadowsocks_method.as_deref()?;
+    let server_psk = cfg.shadowsocks_server_psk.as_deref()?;
+    let user = inbound
+        .users
+        .iter()
+        .find(|user| user.subscription_id == subscription_id && user.enabled)?;
+    let u_psk = user.credentials.get("u_psk")?.as_str()?.trim();
+    let (host, port) = xray_link_endpoint(&cfg, host, group)?;
+    let userinfo = format!(
+        "{}:{}:{}",
+        percent_encode(method),
+        percent_encode(server_psk),
+        percent_encode(u_psk)
+    );
+    let mut link = format!("ss://{userinfo}@{host}:{port}");
+    match (cfg.network, cfg.security) {
+        (crate::xray_config::XrayNetwork::Tcp, crate::xray_config::XraySecurity::None) => {}
+        (
+            crate::xray_config::XrayNetwork::Ws,
+            crate::xray_config::XraySecurity::None | crate::xray_config::XraySecurity::Tls,
+        ) => {
+            let tls = cfg.security == crate::xray_config::XraySecurity::Tls;
+            let plugin_host = cfg
+                .ws
+                .host
+                .as_deref()
+                .or_else(|| cfg.effective_sni())
+                .unwrap_or(host.as_str());
+            let plugin = format!(
+                "v2ray-plugin{};host={};path={};mux=0",
+                if tls { ";tls" } else { "" },
+                plugin_host,
+                cfg.ws.path
+            );
+            link.push_str("?plugin=");
+            link.push_str(&percent_encode(&plugin));
+        }
+        _ => return None,
     }
     if !remark.trim().is_empty() {
         link.push('#');
@@ -518,14 +578,25 @@ fn proxy_link(
     if !inbound.enabled || !protocols.contains(&inbound.protocol.as_str()) {
         return None;
     }
-    let host = crate::url_util::format_host(host).ok()?;
-    let port = match group {
-        Some(group) => u64::from(group.port),
-        None => inbound.settings.get("port")?.as_u64()?,
+    let (host, port) = if crate::xray_config::uses_xray_engine(&inbound.protocol, &inbound.settings)
+    {
+        if !crate::xray_config::link_representable(&inbound.protocol, &inbound.settings) {
+            return None;
+        }
+        let cfg = crate::xray_config::parse_settings(&inbound.protocol, &inbound.settings).ok()?;
+        let (host, port) = xray_link_endpoint(&cfg, host, group)?;
+        (host, port)
+    } else {
+        let host = crate::url_util::format_host(host).ok()?;
+        let port = match group {
+            Some(group) => u64::from(group.port),
+            None => inbound.settings.get("port")?.as_u64()?,
+        };
+        if !(1..=u16::MAX as u64).contains(&port) {
+            return None;
+        }
+        (host, port)
     };
-    if !(1..=u16::MAX as u64).contains(&port) {
-        return None;
-    }
     let auth = inbound
         .settings
         .get("auth")
@@ -559,12 +630,15 @@ fn proxy_link(
 pub fn trojan_link_with_group(
     inbound: &InboundRecord,
     subscription_id: u64,
-    _host: &str,
+    host: &str,
     remark: &str,
-    _group: Option<GroupEndpoint<'_>>,
+    group: Option<GroupEndpoint<'_>>,
 ) -> Option<String> {
     if inbound.protocol != "trojan" || !inbound.enabled {
         return None;
+    }
+    if crate::xray_config::uses_xray_engine("trojan", &inbound.settings) {
+        return trojan_xray_link_with_group(inbound, subscription_id, host, remark, group);
     }
     let ws = crate::control::ws_transport(&inbound.settings)?;
     ws.validate().ok()?;
@@ -594,6 +668,45 @@ pub fn trojan_link_with_group(
         host,
         ws.client_port,
         params.join("&")
+    );
+    if !remark.trim().is_empty() {
+        link.push('#');
+        link.push_str(&percent_encode(remark.trim()));
+    }
+    Some(link)
+}
+
+fn trojan_xray_link_with_group(
+    inbound: &InboundRecord,
+    subscription_id: u64,
+    host: &str,
+    remark: &str,
+    group: Option<GroupEndpoint<'_>>,
+) -> Option<String> {
+    let cfg = crate::xray_config::parse_settings("trojan", &inbound.settings).ok()?;
+    let user = inbound
+        .users
+        .iter()
+        .find(|user| user.subscription_id == subscription_id && user.enabled)?;
+    let password = user
+        .credentials
+        .get("password")?
+        .as_str()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())?;
+    let (host, port) = xray_link_endpoint(&cfg, host, group)?;
+    let mut params = vec![("security".into(), cfg.security.as_str().to_owned())];
+    if let Some(flow) = &cfg.flow {
+        params.push(("flow".into(), flow.clone()));
+    }
+    params.extend(xray_transport_query(&cfg, &host));
+    params.extend(xray_tls_query(&cfg, &host)?);
+    let mut link = format!(
+        "trojan://{}@{}:{}?{}",
+        percent_encode(password),
+        host,
+        port,
+        format_xray_query(&params)
     );
     if !remark.trim().is_empty() {
         link.push('#');

@@ -292,7 +292,11 @@ pub(super) fn allocate_shadowsocks_aux_ports(
     let mut inbounds: Vec<&InboundSpec> = set
         .inbounds
         .iter()
-        .filter(|inbound| inbound.enabled && inbound.protocol == "shadowsocks")
+        .filter(|inbound| {
+            inbound.enabled
+                && inbound.protocol == "shadowsocks"
+                && !crate::xray_config::uses_xray_engine_str(&inbound.protocol, &inbound.settings)
+        })
         .collect();
     inbounds.sort_by(|left, right| left.id.cmp(&right.id));
     for inbound in inbounds {
