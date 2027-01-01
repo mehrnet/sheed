@@ -288,6 +288,86 @@ async fn xray_subscriptions_include_custom_configs_and_defaults(pool: sqlx::PgPo
     let default_configs: Value = serde_json::from_str(&body_text(response).await).unwrap();
     assert_eq!(default_configs.as_array().unwrap().len(), 2);
 
+    // Built-in policy: v2rayNG cannot import the ss:// plugin query, so it
+    // receives Xray JSON; plugin-capable clients keep receiving links.
+    let response = app
+        .clone()
+        .oneshot(
+            request("GET", &base)
+                .header("user-agent", "v2rayNG/1.10.12")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let v2rayng_configs: Value = serde_json::from_str(&body_text(response).await).unwrap();
+    assert_eq!(v2rayng_configs.as_array().unwrap().len(), 2);
+
+    let response = app
+        .clone()
+        .oneshot(
+            request("GET", &base)
+                .header("user-agent", "v2rayN/7.25.6")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok()),
+        Some("text/plain; charset=utf-8")
+    );
+    let payload = body_text(response).await;
+    let v2rayn_links = String::from_utf8(BASE64.decode(payload.trim()).unwrap()).unwrap();
+    assert!(v2rayn_links.contains("ss://"), "{v2rayn_links}");
+    assert!(
+        v2rayn_links.contains("plugin=v2ray-plugin"),
+        "{v2rayn_links}"
+    );
+
+    let response = app
+        .clone()
+        .oneshot(
+            request("GET", &base)
+                .header("user-agent", "HiddifyNext/4.0.0")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok()),
+        Some("text/plain; charset=utf-8")
+    );
+
+    // Explicit ?format still overrides the built-in user-agent policy.
+    let response = app
+        .clone()
+        .oneshot(
+            request("GET", &format!("{base}?format=base64"))
+                .header("user-agent", "v2rayNG/1.10.12")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let payload = body_text(response).await;
+    let override_links = String::from_utf8(BASE64.decode(payload.trim()).unwrap()).unwrap();
+    assert!(
+        override_links.contains("plugin=v2ray-plugin"),
+        "{override_links}"
+    );
+
     // The format is valid in user-agent rules as well.
     let (status, _) = action(
         &app,

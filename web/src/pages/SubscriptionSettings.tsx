@@ -248,12 +248,9 @@ export function SubscriptionSettings(props: { manifest: Manifest; refresh: numbe
       }
     }
     if (rulesDirty()) {
-      const normalized = normalizeRules(rules());
-      if (normalized.length > 0) {
-        settings.user_agent_rules = normalized;
-      } else {
-        delete settings.user_agent_rules;
-      }
+      // Keep an explicit empty list: the server treats a missing key as
+      // "use the built-in default policy", while [] disables it.
+      settings.user_agent_rules = normalizeRules(rules());
     }
     setSaving(true);
     try {

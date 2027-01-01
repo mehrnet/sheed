@@ -261,13 +261,14 @@ async fn replica_context_tx(
     )
     .fetch_optional(&mut **tx)
     .await?;
-    let (default_template, default_settings) = match defaults {
+    let (default_template, stored_settings) = match defaults {
         Some(row) => (
             row.try_get::<Option<String>, _>("default_template_id")?,
             row.try_get::<Value, _>("settings")?,
         ),
         None => (None, json!({})),
     };
+    let default_settings = crate::panel::subscription_page::effective_settings(&stored_settings);
     Ok(ReplicaContext {
         templates,
         default_template,
