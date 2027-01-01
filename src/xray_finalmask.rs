@@ -557,7 +557,7 @@ fn normalize_xdns(settings: &Map<String, Value>) -> Result<Value, String> {
                 let object = item
                     .as_object()
                     .ok_or_else(|| "xdns domains entries must be strings or objects".to_owned())?;
-                let mut domain = camelize_known(Value::Object(object.clone()));
+                let domain = camelize_known(Value::Object(object.clone()));
                 if let Some(names) = domain.as_object().and_then(|map| map.get("names"))
                     && !names
                         .as_array()

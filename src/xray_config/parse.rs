@@ -333,7 +333,7 @@ fn parse_tls(object: &Map<String, Value>) -> ParseResult<XrayTls> {
     let tls = value
         .as_object()
         .ok_or_else(|| "tls must be a JSON object".to_owned())?;
-    let mut out = XrayTls {
+    let out = XrayTls {
         server_name: optional_string_or_first(
             tls,
             &["server_name", "serverName", "sni"],
@@ -1169,7 +1169,6 @@ fn parse_download_settings(value: &Value) -> ParseResult<Value> {
             "xdrive" | "xdriveSettings" => "xdrive".into(),
             "h2" | "http" | "http2" | "h2Settings" | "httpSettings" => "h2".into(),
             "tcp" | "raw" | "tcpSettings" | "rawSettings" => "tcp".into(),
-            "sockopt" => "sockopt".into(),
             _ => continue,
         };
         if key == "tlsSettings" || key == "tls" {
