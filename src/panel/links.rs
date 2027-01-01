@@ -951,12 +951,27 @@ pub fn hysteria2_link_with_group(
 }
 
 /// Append a URL-encoded `#remark` fragment to a share link.
+///
+/// VMess links carry the remark inside their base64 JSON payload, so update
+/// `ps` there instead of appending a fragment that would corrupt the base64.
 pub fn add_remark(link: &str, remark: &str) -> String {
-    let mut out = link.to_owned();
-    if !remark.trim().is_empty() {
-        out.push('#');
-        out.push_str(&percent_encode(remark.trim()));
+    let remark = remark.trim();
+    if remark.is_empty() {
+        return link.to_owned();
     }
+    if let Some(encoded) = link.strip_prefix("vmess://")
+        && let Ok(bytes) = BASE64.decode(encoded)
+        && let Ok(mut payload) = serde_json::from_slice::<Value>(&bytes)
+        && let Some(object) = payload.as_object_mut()
+    {
+        object.insert("ps".into(), Value::String(remark.to_owned()));
+        if let Ok(encoded) = serde_json::to_vec(&payload) {
+            return format!("vmess://{}", BASE64.encode(encoded));
+        }
+    }
+    let mut out = link.to_owned();
+    out.push('#');
+    out.push_str(&percent_encode(remark));
     out
 }
 
