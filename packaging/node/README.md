@@ -12,6 +12,7 @@ bin/wg, bin/wg-quick    WireGuard tools
 bin/awg, bin/awg-quick  AmneziaWG tools
 bin/shadowsocks-go      Shared-port Shadowsocks 2022 with per-user stats and kick
 bin/hysteria           Hysteria 2 multi-user server with traffic stats
+bin/xray                Xray VLESS/VMess server (TCP/WS/gRPC/XHTTP, TLS/REALITY)
 bin/ip                  Static iproute2 ip (kernel routing)
 bin/nft                 Static nftables (kernel routing)
 bin/conntrack           Static conntrack CLI (NAT/flow inspection)

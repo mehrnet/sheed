@@ -440,6 +440,18 @@ pub fn parse_settings(protocol: &str, settings: &Value) -> Result<XraySettings, 
     let ws = parse_ws(object)?;
     let grpc = parse_grpc(object, network)?;
     let xhttp = parse_xhttp(object)?;
+    if flow.is_some()
+        && security == XraySecurity::Tls
+        && tls.cert_pem.is_none()
+        && tls.key_pem.is_none()
+        && tls.cert.is_none()
+        && tls.key.is_none()
+    {
+        return Err(
+            "xtls-rprx-vision over tls requires node TLS certificates; external TLS termination is not supported with vision"
+                .into(),
+        );
+    }
     if security == XraySecurity::Reality {
         if !SUPPORTED_PROTOCOLS.contains(&protocol) {
             return Err("REALITY requires VLESS or VMess".into());

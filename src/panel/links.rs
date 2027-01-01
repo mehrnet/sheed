@@ -812,7 +812,14 @@ pub fn vmess_link_with_group(
     value.insert("type".into(), header_type.into());
     value.insert("host".into(), host_header.into());
     value.insert("path".into(), path.into());
-    value.insert("tls".into(), cfg.security.as_str().into());
+    value.insert(
+        "tls".into(),
+        match cfg.security {
+            crate::xray_config::XraySecurity::None => "",
+            other => other.as_str(),
+        }
+        .into(),
+    );
     if let Some(sni) = cfg.effective_sni().or_else(|| {
         (cfg.security == crate::xray_config::XraySecurity::Tls).then_some(host.as_str())
     }) {
